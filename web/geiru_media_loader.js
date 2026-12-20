@@ -118,6 +118,8 @@ function mount(node) {
       const inp = node.inputs[i];
       if ((inp?.widget?.name ?? inp?.name) === STATE && inp.widget && inp.link == null) node.removeInput(i);
     }
+    // the audio input takes the clip audio from Geiru Audio Splitter, so it says so
+    for (const inp of node.inputs ?? []) if (inp.name === "audio" && inp.label !== "audio splitter") inp.label = "audio splitter";
   }
   dropHiddenSockets();
 

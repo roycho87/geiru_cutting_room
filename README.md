@@ -65,6 +65,12 @@ Pick the mode at the top:
 
 The `prompt` output is plain text, so in Motion Context mode it also works with the stock Reference To Video node.
 
+**Settings that come from a wire.** If length, context length, overlap or `clip_index` is wired in from another node instead of typed on its own node, Geiru Prompt follows the wire. A plain number node (an INT, through reroutes) is read straight away. A number worked out by a math node only exists while the workflow runs, so the node says "wired, known after the first run"; the render always uses the real number, and after a run the node shows it marked "from last run". Two optional inputs cover the math-node cases:
+- `context length (optional)`: when the context length of your windows node comes from a wire, wire the same number in here. A wire here wins over the windows node and over Manual input.
+- `clip index (optional)`: in Motion Context mode, when Save Latent's `clip_index` comes from a wire, wire the same number in here so the right clip's prompt is sent.
+
+When `clip_index` is wired on Save or Load Latent, **Set chain to clip N** is turned off: change the number on the node the wire comes from.
+
 ## Geiru Media Loader
 Holds the reference files for each clip or window: up to 9 pictures, 3 videos and 3 audio files.
 
@@ -73,7 +79,7 @@ Holds the reference files for each clip or window: up to 9 pictures, 3 videos an
 - **References carry forward.** A new clip starts with the files of the clip before it. Each file shows where it came from.
 - **Other references in this chain:** files other clips used that the current one doesn't. Click one to bring it in.
 - A file that was moved or deleted is marked "file missing".
-- `audio` (optional): this clip's audio from Geiru Audio Splitter. It becomes the first audio reference.
+- `audio splitter` (optional): this clip's audio from Geiru Audio Splitter. It becomes the first audio reference.
 
 ## Geiru Reference To Video
 MiniMax H3 Reference To Video, fed by the two nodes above. It runs the stock node's own code.

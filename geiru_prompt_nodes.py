@@ -70,6 +70,63 @@ def _prompt_state(graph, unique_id=None, input_name="prompt"):
     return {}
 
 
+def _prompt_node(graph, unique_id=None, input_name="prompt"):
+    """(node id, saved state) of the Geiru Prompt node: the one wired into this node, else the only one."""
+    graph = graph or {}
+    me = graph.get(str(unique_id)) if unique_id is not None else None
+    if me:
+        link = (me.get("inputs") or {}).get(input_name)
+        if _is_link(link):
+            src = graph.get(str(link[0]))
+            if src and src.get("class_type") == PROMPT_NODE:
+                return str(link[0]), _json((src.get("inputs") or {}).get("chain_state"), {})
+    found = _find_nodes(graph, PROMPT_NODE)
+    if len(found) == 1:
+        return found[0][0], _json((found[0][1].get("inputs") or {}).get("chain_state"), {})
+    return None, {}
+
+
+# The numbers wired into a Geiru Prompt node (clip index, context length) as they really were on its last run. A wire
+# can come from a math node, whose answer only exists while the workflow runs, so the browser cannot always know it.
+_PROMPT_RUN = {}
+
+
+def video_latents(frames):
+    """H3 pixel frames (17n + 5) -> video latents (5n + 2), the same maths the context window nodes use."""
+    return (int(frames) - 5) // 17 * 5 + 2
+
+
+def static_windows(total, length, overlap):
+    """ComfyUI's static standard schedule: the same windows every step."""
+    if total <= 0 or length <= 0:
+        return []
+    if total <= length:
+        return [[0, total]]
+    delta = max(1, length - overlap)
+    out, start = [], 0
+    while start < total:
+        end = start + length
+        if end >= total:
+            out.append([total - length, total])
+            break
+        out.append([start, end])
+        start += delta
+    return out
+
+
+def plan_windows(length, context, overlap):
+    """(windows, total latents) for a render of `length` frames, from the real numbers of the run."""
+    try:
+        length, context, overlap = int(length), int(context or 0), int(overlap or 0)
+    except Exception:
+        return [], 0
+    if length <= 0 or context <= 0:
+        return [], 0
+    total, size = video_latents(length), video_latents(context)
+    lap = max(0, min(video_latents(overlap), size - 5))
+    return static_windows(total, size, lap), total
+
+
 def _nearest(mapping, index):
     """mapping["index"], else the nearest earlier key that has something (prompts carry forward)."""
     for i in range(int(index), 0, -1):
@@ -94,9 +151,11 @@ def window_prompts(state, count, fallback=""):
     return out
 
 
-def motion_prompt(state, fallback=""):
+def motion_prompt(state, fallback="", clip=None):
     motion = (state or {}).get("motion") or {}
     chain = int(((state or {}).get("run") or {}).get("chain") or motion.get("view") or 1)
+    if clip is not None:
+        chain = max(1, int(clip))        # a wired clip index is the real one
     return _nearest(motion.get("clips") or {}, chain) or fallback, chain
 
 
@@ -116,7 +175,20 @@ class GeiruPrompt:
                 "references": (REFS, {"rawLink": True,
                                       "tooltip": "From Geiru Media Loader, for the picture, video and audio tags and "
                                                  "previews in the editor. Nothing is loaded through this wire."}),
+                "context_length": ("INT", {"forceInput": True,
+                                           "tooltip": "Optional. Only needed when the context length of your windows "
+                                                      "node comes from a wire (an INT or a math node): wire the same "
+                                                      "number in here, so Geiru Prompt knows the real window length. "
+                                                      "Left unwired, it reads the windows node (or Manual input) by "
+                                                      "itself. A wire always wins."}),
+                "clip_index": ("INT", {"forceInput": True,
+                                       "tooltip": "Optional. Only needed in Motion Context mode when Save Latent's "
+                                                  "clip_index comes from a wire (an INT or a math node): wire the "
+                                                  "same number in here, so Geiru Prompt sends the right clip's "
+                                                  "prompt. Left unwired, it reads Save Latent by itself. A wire "
+                                                  "always wins."}),
             },
+            "hidden": {"unique_id": "UNIQUE_ID"},
         }
 
     RETURN_TYPES = ("STRING",)
@@ -129,17 +201,19 @@ class GeiruPrompt:
     DESCRIPTION = ("One editor that keeps a prompt for every window (Context Windows) or every clip of a chain "
                    "(Motion Context). The editor is a copy of ethanfel's H3 Prompt IDE.")
 
-    def run(self, prompt, chain_state="{}", references=None):
+    def run(self, prompt, chain_state="{}", references=None, context_length=None, clip_index=None, unique_id=None):
         state = _json(chain_state, {})
+        live = {"context_length": int(context_length) if context_length is not None else None,
+                "clip_index": int(clip_index) if clip_index is not None else None}
+        if unique_id is not None:
+            _PROMPT_RUN[str(unique_id)] = live
+        ui = {"geiru_run": [live]}
         if state.get("mode") == "motion":
-            text, chain = motion_prompt(state, prompt)
+            text, chain = motion_prompt(state, prompt, live["clip_index"])
             print("[Geiru Prompt] Motion Context: clip %d" % chain)
-            return (text,)
-        count = int((state.get("run") or {}).get("count") or 1)
-        prompts = window_prompts(state, max(1, count), prompt)
-        if count > 1:
-            print("[Geiru Prompt] Context Windows: %d windows" % count)
-        return (prompts[0] if prompts else str(prompt or ""),)
+            return {"ui": ui, "result": (text,)}
+        prompts = window_prompts(state, 1, prompt)
+        return {"ui": ui, "result": (prompts[0] if prompts else str(prompt or ""),)}
 
 
 # ---------------------------------------------------------------- Geiru Media Loader
@@ -169,7 +243,7 @@ class GeiruMediaLoader:
                                            "tooltip": "Links to the files each clip or window uses. Written by the panel."}),
             },
             "optional": {
-                "audio": ("AUDIO", {"tooltip": "Optional. This clip's audio from Geiru Audio Splitter. It becomes the "
+                "audio": ("AUDIO", {"tooltip": "Shown as 'audio splitter'. Optional. This clip's audio from Geiru Audio Splitter. It becomes the "
                                                "first standalone <Audio> reference of every clip."}),
             },
         }
@@ -190,54 +264,77 @@ class GeiruMediaLoader:
         state = _json(media_state, {})
         run = state.get("run") or {}
         mode = run.get("mode") if run.get("mode") in MODES else "windows"
-        sets_src = ((state.get(mode) or {}).get("sets")) or {}
         if mode == "motion":
             indexes = [max(1, int(run.get("chain") or 1))]
         else:
             indexes = list(range(1, max(1, int(run.get("count") or 1)) + 1))
-
-        cache = {}
-
-        def decode(kind, item, what):
-            key = (kind, item.get("file"))
-            if key not in cache:
-                try:
-                    if kind == "picture":
-                        cache[key] = media_io.load_image(item["file"])
-                    elif kind == "video":
-                        cache[key] = media_io.load_video_frames(item["file"])
-                    elif kind == "soundtrack":
-                        cache[key] = (media_io.extract_audio(item["file"])
-                                      if media_io.probe(item["file"]).get("has_audio") else None)
-                    else:
-                        cache[key] = media_io.load_audio(item["file"])
-                except Exception as exc:
-                    raise RuntimeError("Geiru Media Loader: %s uses %r, which could not be loaded (%s). If the file "
-                                       "was moved or deleted from the input folder, put it back or remove it from "
-                                       "that slot." % (what, item.get("name") or item.get("file"), exc)) from exc
-            return cache[key]
-
-        out = []
-        for index in indexes:
-            items = resolve_set(sets_src, index)
-            what = ("clip %d" if mode == "motion" else "window %d") % index
-            pictures, videos, audios = _partition(items)
-            aud = [decode("audio", i, what) for i in audios]
-            if audio is not None:
-                aud = ([audio] + aud)[:AUDIOS]
-            out.append({
-                "index": index,
-                "pictures": [decode("picture", i, what) for i in pictures],
-                "videos": [decode("video", i, what) for i in videos],
-                "video_audios": [decode("soundtrack", i, what) for i in videos],
-                "audios": aud,
-                "items": items,
-            })
+        out = load_sets(state, mode, indexes, audio)
         first = out[0]
         print("[Geiru Media Loader] %s: %d set(s); first has %d picture(s), %d video(s), %d audio"
               % ("Motion Context clip %d" % indexes[0] if mode == "motion" else "Context Windows",
                  len(out), len(first["pictures"]), len(first["videos"]), len(first["audios"])))
-        return ({"mode": mode, "sets": out},)
+        # state and audio ride along so Geiru Reference To Video can load another clip's or window's set when the
+        # real clip index or window count of the run differs from what the browser knew
+        return ({"mode": mode, "sets": out, "state": state, "audio": audio},)
+
+
+def load_sets(state, mode, indexes, audio=None):
+    """The decoded reference set of each clip or window in `indexes`."""
+    sets_src = (((state or {}).get(mode) or {}).get("sets")) or {}
+    cache = {}
+
+    def decode(kind, item, what):
+        key = (kind, item.get("file"))
+        if key not in cache:
+            try:
+                if kind == "picture":
+                    cache[key] = media_io.load_image(item["file"])
+                elif kind == "video":
+                    cache[key] = media_io.load_video_frames(item["file"])
+                elif kind == "soundtrack":
+                    cache[key] = (media_io.extract_audio(item["file"])
+                                  if media_io.probe(item["file"]).get("has_audio") else None)
+                else:
+                    cache[key] = media_io.load_audio(item["file"])
+            except Exception as exc:
+                raise RuntimeError("Geiru Media Loader: %s uses %r, which could not be loaded (%s). If the file "
+                                   "was moved or deleted from the input folder, put it back or remove it from "
+                                   "that slot." % (what, item.get("name") or item.get("file"), exc)) from exc
+        return cache[key]
+
+    out = []
+    for index in indexes:
+        items = resolve_set(sets_src, index)
+        what = ("clip %d" if mode == "motion" else "window %d") % index
+        pictures, videos, audios = _partition(items)
+        aud = [decode("audio", i, what) for i in audios]
+        if audio is not None:
+            aud = ([audio] + aud)[:AUDIOS]
+        out.append({
+            "index": index,
+            "pictures": [decode("picture", i, what) for i in pictures],
+            "videos": [decode("video", i, what) for i in videos],
+            "video_audios": [decode("soundtrack", i, what) for i in videos],
+            "audios": aud,
+            "items": items,
+        })
+    return out
+
+
+def sets_for(references, mode, indexes):
+    """The loader's sets for exactly these clips or windows, loading the ones it did not already hand over."""
+    if not references:
+        return [None] * len(indexes)
+    have = references.get("sets") or []
+    if references.get("mode") == mode and [s.get("index") for s in have] == list(indexes):
+        return have
+    if "state" not in references:
+        return have or [None]
+    by_index = {s.get("index"): s for s in have} if references.get("mode") == mode else {}
+    missing = [i for i in indexes if i not in by_index]
+    for built in load_sets(references.get("state"), mode, missing, references.get("audio")):
+        by_index[built["index"]] = built
+    return [by_index[i] for i in indexes]
 
 
 # ---------------------------------------------------------------- Geiru Reference To Video
@@ -278,11 +375,21 @@ def _ref_kwargs(ref_set):
 _LAST_CONDITIONING = {}
 
 
-def _remember(unique_id, graph, positive):
+# The real numbers of each node's last run (clip, windows, prompts), for Geiru Save Latent's notes.
+_LAST_RUN = {}
+
+
+def _remember(unique_id, graph, positive, facts=None):
     if unique_id is None:
         return
-    node = (graph or {}).get(str(unique_id)) or {}
-    _LAST_CONDITIONING[str(unique_id)] = (_inputs_key(node), positive)
+    graph = graph or {}
+    # only the workflow being run is kept: what an earlier workflow left behind is let go here
+    for store in (_LAST_CONDITIONING, _LAST_RUN, _PROMPT_RUN):
+        for key in [k for k in store if k not in graph]:
+            del store[key]
+    key = _inputs_key(graph.get(str(unique_id)) or {})
+    _LAST_CONDITIONING[str(unique_id)] = (key, positive)
+    _LAST_RUN[str(unique_id)] = (key, facts or {})
 
 
 def _inputs_key(node):
@@ -293,6 +400,7 @@ class GeiruReferenceToVideo:
     # Geiru Save Latent (Geiru Context Suite) reads this to save a clip's conditioning without a wire:
     # {node id: (that node's inputs as JSON, conditioning)}
     LAST_CONDITIONING = _LAST_CONDITIONING
+    LAST_RUN = _LAST_RUN
 
     @classmethod
     def INPUT_TYPES(cls):
@@ -328,9 +436,25 @@ class GeiruReferenceToVideo:
     def run(self, clip, prompt, width, height, length, ref_image_size="match", vae=None, audio_vae=None,
             references=None, graph=None, unique_id=None):
         stock = _stock_ref2v()
-        state = _prompt_state(graph, unique_id)
-        sets = (references or {}).get("sets") or [None]
-        count = int((state.get("run") or {}).get("count") or 1) if state.get("mode") == "windows" else 1
+        prompt_id, state = _prompt_node(graph, unique_id)
+        # the numbers wired into Geiru Prompt count only while the wire is there
+        wired = ((graph or {}).get(prompt_id) or {}).get("inputs") or {}
+        live = {k: v for k, v in (_PROMPT_RUN.get(prompt_id) or {}).items() if _is_link(wired.get(k))}
+        run = state.get("run") or {}
+        mode = state.get("mode") if state.get("mode") in MODES else None
+
+        # the windows are worked out here from the numbers this run really has: the length this node was handed,
+        # and a context length wired into Geiru Prompt when there is one (the browser's numbers otherwise)
+        context = live.get("context_length") if live.get("context_length") is not None else run.get("context")
+        overlap = run.get("overlap")
+        windows, total = plan_windows(length, context, overlap) if mode == "windows" else ([], 0)
+        count = max(1, len(windows))
+        chain = None
+        if mode == "motion":
+            chain = live.get("clip_index") if live.get("clip_index") is not None else run.get("chain")
+            chain = max(1, int(chain or 1))
+        facts = {"mode": mode, "length": int(length), "context": int(context or 0), "overlap": int(overlap or 0),
+                 "count": count, "chain": chain}
 
         def encode(text, ref_set):
             return _unpack(stock.execute(clip=clip, prompt=text, width=width, height=height, length=length,
@@ -339,16 +463,20 @@ class GeiruReferenceToVideo:
 
         if count <= 1:
             text = prompt
-            if state.get("mode") == "windows":
+            if mode == "windows":
                 text = window_prompts(state, 1, prompt)[0]
+            # no Geiru Prompt node: the loader's own set, as it is
+            sets = sets_for(references, mode, [chain or 1]) if mode else ((references or {}).get("sets") or [None])
             cond, latent = encode(text, sets[0])
-            _remember(unique_id, graph, cond)
-            info = "1 prompt, 1 conditioning"
+            facts["prompts"] = [text]
+            _remember(unique_id, graph, cond, facts)
+            info = "1 prompt, 1 conditioning" + (", clip %d" % chain if chain else "")
             print("[Geiru Reference To Video] %s" % info)
-            return {"ui": {"geiru_info": [info]}, "result": (cond, latent)}
+            return {"ui": {"geiru_info": [info], "geiru_run": [_public(facts)]}, "result": (cond, latent)}
 
         prompts = window_prompts(state, count, prompt)
-        regions = window_regions((state.get("run") or {}).get("windows"), (state.get("run") or {}).get("total"), count)
+        sets = sets_for(references, "windows", list(range(1, count + 1)))
+        regions = window_regions(windows, total, count)
         latent, done, per_window = None, {}, []
         for i, text in enumerate(prompts):
             ref_set = sets[i] if i < len(sets) else sets[-1]
@@ -364,10 +492,15 @@ class GeiruReferenceToVideo:
         positive = []
         for slot in regions:
             positive += [[c[0], dict(c[1])] for c in per_window[slot]]
-        _remember(unique_id, graph, positive)
+        facts["prompts"] = prompts
+        _remember(unique_id, graph, positive, facts)
         info = "%d windows: %d different conditioning(s), %d slot(s)" % (count, len(done), len(regions))
         print("[Geiru Reference To Video] %s" % info)
-        return {"ui": {"geiru_info": [info]}, "result": (positive, latent)}
+        return {"ui": {"geiru_info": [info], "geiru_run": [_public(facts)]}, "result": (positive, latent)}
+
+
+def _public(facts):
+    return {k: v for k, v in facts.items() if k != "prompts"}
 
 
 def window_regions(windows, total, count):

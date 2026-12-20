@@ -47,6 +47,8 @@ function infoBox(node, describe) {
     const r = executed?.apply(this, arguments);
     const text = message?.geiru_info?.[0];
     if (text) { last.textContent = `Last run: ${text}`; last.title = text; }
+    // the real numbers of the run, for Geiru Prompt (a wired length can come from a math node)
+    if (message?.geiru_run?.[0]) node._geiruRun = message.geiru_run[0];
     return r;
   };
   tick();

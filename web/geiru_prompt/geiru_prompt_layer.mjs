@@ -64,6 +64,37 @@ function graphNodes(graph) { return graph?._nodes || graph?.nodes || []; }
 function typeOf(n) { return n?.comfyClass ?? n?.type ?? null; }
 function widget(n, name) { return n?.widgets?.find((w) => w.name === name) ?? null; }
 function widgetValue(n, name) { return widget(n, name)?.value; }
+function inputOf(n, name) { return n?.inputs?.find((i) => i.name === name || i.widget?.name === name) ?? null; }
+function isWired(n, name) { const i = inputOf(n, name); return !!i && i.link != null; }
+function linkOf(g, id) { return g?.links?.[id] ?? g?.links?.get?.(id) ?? null; }
+
+// A setting's number as the run will get it. Unwired: the box on the node. Wired: the box is never read (it keeps
+// whatever it held when the wire went in); the wire is followed to a plain number node instead. A number that is
+// worked out by another node (a math node) only exists while the workflow runs, so it comes back as not known.
+function readNumber(n, name) {
+    const inp = inputOf(n, name);
+    if (!inp || inp.link == null) return {value:widgetValue(n, name), wired:false, known:!!widget(n, name)};
+    const g = n.graph;
+    let link = linkOf(g, inp.link);
+    let src = link ? g.getNodeById?.(link.origin_id) : null;
+    for (let hop = 0; src && hop < 8 && /^reroute/i.test(String(typeOf(src) || "")); hop++) {
+        const up = src.inputs?.find((i) => i.link != null);
+        link = up ? linkOf(g, up.link) : null;
+        src = link ? g.getNodeById?.(link.origin_id) : null;
+    }
+    if (src && src.mode !== 4 && src.mode !== 2 && !(src.inputs ?? []).some((i) => i.link != null)) {
+        const plain = (src.widgets ?? []).filter((w) => w.name !== "control_after_generate" && w.type !== "button");
+        const w = plain.find((x) => x.name === "value") ?? (plain.length === 1 ? plain[0] : null);
+        if (w && (typeof w.value === "number" || typeof w.value === "boolean")) return {value:w.value, wired:true, known:true};
+    }
+    return {value:undefined, wired:true, known:false};
+}
+// the number to use, and where it came from: "box", "wire", "last" (the last run's real number) or "unknown"
+function chosen(read, last) {
+    if (read.known) return {value:read.value, from:read.wired ? "wire" : "box"};
+    if (last != null) return {value:last, from:"last"};
+    return {value:undefined, from:"unknown"};
+}
 
 function groupHas(g, node) {
     const b = g._bounding || g.bounding;
@@ -141,6 +172,12 @@ export function installGeiruLayer(ctx) {
     let S = blank();
     let lastChain = null;
     let lastSig = "";
+    // the real numbers wired into this node on its last run (a wire from a math node cannot be read before a run)
+    let lastOwn = {};
+    const OWN_LABELS = {context_length:"context length (optional)", clip_index:"clip index (optional)"};
+    function labelInputs() {
+        for (const i of node.inputs ?? []) if (OWN_LABELS[i.name] && i.label !== OWN_LABELS[i.name]) i.label = OWN_LABELS[i.name];
+    }
 
     function readState() {
         let parsed = null;
@@ -205,14 +242,25 @@ export function installGeiruLayer(ctx) {
         const load = nearest(node, nodes.filter((n) => LOADS.includes(typeOf(n))));
         return {save, load};
     }
-    function chainClip() {
+    // where the chain is: a clip index wired into this node wins, else Save Latent's clip_index
+    function chainRead() {
+        if (isWired(node, "clip_index")) return chosen(readNumber(node, "clip_index"), lastOwn.clip_index);
         const {save} = chainPair();
-        const w = widget(save, "clip_index");
-        if (!w) return null;
-        return Math.max(1, Number(w.value) | 0);
+        if (!save || (!widget(save, "clip_index") && !inputOf(save, "clip_index"))) return null;
+        return chosen(readNumber(save, "clip_index"), null);
+    }
+    function chainClip() {
+        const r = chainRead();
+        if (!r || r.value == null) return null;
+        return Math.max(1, Number(r.value) | 0);
+    }
+    function chainWired() {
+        const {save, load} = chainPair();
+        return isWired(save, "clip_index") || isWired(load, "clip_index");
     }
     function setChain(clip) {
         const {save, load} = chainPair();
+        if (chainWired()) return false;       // the wire decides the number; typing into the box would do nothing
         const sw = widget(save, "clip_index"), lw = widget(load, "clip_index");
         if (!sw) return false;
         const target = Math.max(1, Math.min(MAX_CLIP, clip | 0));
@@ -222,6 +270,13 @@ export function installGeiruLayer(ctx) {
         save.setDirtyCanvas?.(true, true);
         load?.setDirtyCanvas?.(true, true);
         return true;
+    }
+    function chainNote() {
+        const read = chainRead();
+        if (read && read.from === "unknown" && !isWired(node, "clip_index")) {
+            return "Save Latent's clip_index comes from a wire that is only worked out during the run (a math node). Wire the same number into this node's clip index (optional) input so the right clip's prompt is sent.";
+        }
+        return "";
     }
     function counterWarning() {
         const counters = graphNodes(node.graph || app.graph).filter((n) => typeOf(n) === COUNTER);
@@ -283,13 +338,23 @@ export function installGeiruLayer(ctx) {
     function windowsInfo() {
         const manual = S.windows.source === "manual";
         const wn = manual ? null : windowsNode(), ln = lengthNode();
-        const length = Number(widgetValue(ln, "length")) || 0;
-        const context = manual ? Number(S.windows.manual.context) || 0 : Number(widgetValue(wn, "context_length")) || 0;
-        const overlapFrames = manual ? Number(S.windows.manual.overlap) || 0 : Number(widgetValue(wn, "context_overlap")) || 0;
+        const box = (v) => ({value:v, from:"box"});
+        const lenR = ln ? chosen(readNumber(ln, "length"), ln._geiruRun?.length) : box(0);
+        // a context length wired into this node wins over the windows node and over Manual input
+        const ownContext = isWired(node, "context_length");
+        const ctxR = ownContext ? chosen(readNumber(node, "context_length"), lastOwn.context_length)
+            : manual ? box(S.windows.manual.context) : wn ? chosen(readNumber(wn, "context_length"), null) : box(0);
+        const ovR = manual ? box(S.windows.manual.overlap) : wn ? chosen(readNumber(wn, "context_overlap"), null) : box(0);
+        const spR = manual || !wn ? null : readNumber(wn, "split_conds_to_windows");
+        const named = [["length", lenR], ["context length", ctxR], ["overlap", ovR]];
+        const length = Number(lenR.value) || 0, context = Number(ctxR.value) || 0, overlapFrames = Number(ovR.value) || 0;
         const info = {ok:false, manual, length, context, overlap:overlapFrames, windows:[],
                       method:manual ? "pyramid" : widgetValue(wn, "fuse_method"),
-                      split:manual ? undefined : widgetValue(wn, "split_conds_to_windows"), windowsNode:wn, lengthNode:ln, total:0};
-        if ((!manual && !wn) || !ln || !(length > 0) || !(context > 0)) return info;
+                      split:spR ? (spR.known ? spR.value : undefined) : undefined, splitWired:!!spR?.wired,
+                      ownContext, unknown:named.filter(([, r]) => r.from === "unknown").map(([n]) => n),
+                      last:named.filter(([, r]) => r.from === "last").map(([n]) => n),
+                      contextUnknown:ctxR.from === "unknown", windowsNode:wn, lengthNode:ln, total:0};
+        if ((!manual && !wn) || !ln || info.unknown.length || !(length > 0) || !(context > 0)) return info;
         const total = videoLatentT(length), len = videoLatentT(context);
         const ov = Math.min(videoLatentT(overlapFrames), len - 5);
         info.total = total; info.len = len; info.ov = Math.max(0, ov);
@@ -438,17 +503,23 @@ export function installGeiruLayer(ctx) {
             render();
         });
         set.disabled = chain == null || chain === v;
+        if (chainWired()) {
+            set.disabled = true;
+            set.title = "clip_index is wired on Save or Load Latent, so it is set on the node the wire comes from, not here.";
+        }
         row.append(nav);
         body.append(row);
         setHost.replaceChildren(set);
         status.innerHTML = "";
-        if (chain == null) status.textContent = "viewing clip " + v + " · no Save Latent found in this workflow";
-        else {
+        const read = chainRead();
+        if (chain == null) {
+            status.textContent = "viewing clip " + v + (read ? " · clip index is wired, known after the first run" : " · no Save Latent found in this workflow");
+        } else {
             status.append("viewing ", Object.assign(document.createElement("b"), {textContent:`clip ${v}`}),
                 " · chain on ", Object.assign(document.createElement("b"), {textContent:`clip ${chain}`}),
-                ` (Load ${chain - 1} / Save ${chain})`);
+                ` (Load ${chain - 1} / Save ${chain})`, read?.from === "last" ? " · from last run" : "");
         }
-        warn.textContent = counterWarning();
+        warn.textContent = [counterWarning(), chainNote()].filter(Boolean).join(" ");
         requestAnimationFrame(() => {
             fitNav();
             if (keep != null) strip.scrollLeft = keep;
@@ -517,9 +588,15 @@ export function installGeiruLayer(ctx) {
             const missing = [];
             if (!info.manual && !info.windowsNode) missing.push("a Geiru Hybrid Windows node (or pick Manual input for another windows node)");
             if (!info.lengthNode) missing.push("a Reference To Video node");
-            body.append(el("div", "gpx-status", missing.length
+            let text = missing.length
                 ? `Add ${missing.join(" and ")} to this workflow to see the windows. Until then this is one prompt.`
-                : "Waiting for the window settings."));
+                : "Waiting for the window settings.";
+            if (!missing.length && info.unknown.length) {
+                text = `${info.unknown.join(" and ")}: wired, known after the first run (the number comes from a node that works it out during the run).`;
+                if (info.contextUnknown && !info.ownContext) text += " Wire the same context length into this node's context length (optional) input, or pick Manual input.";
+                else if (info.unknown.includes("overlap")) text += " For a wired overlap, pick Manual input and type it in.";
+            }
+            body.append(el("div", "gpx-status", text));
             return;
         }
         const n = info.windows.length;
@@ -538,6 +615,7 @@ export function installGeiruLayer(ctx) {
         math.append(item("length", `${info.length} f`, ` (${secs(info.length)} s)`), item("context", `${info.context} f`),
             item("overlap", `${info.overlap} f`), item("windows", String(n)));
         body.append(math);
+        if (info.last.length) body.append(el("div", "gpx-status", `${info.last.join(" and ")} from last run (wired through a node that works it out during the run)`));
 
         // window bars and the blend lane, in the style of Kijai's Context Windows Visualizer
         const W = Math.max(320, (panel.clientWidth || 700) - 2), pad = 10, barH = 22, rows = n > 1 ? 2 : 1, laneTop = 14 + rows * (barH + 6) + 14, laneH = 34;
@@ -615,7 +693,7 @@ export function installGeiruLayer(ctx) {
             const hint = el("span", "gpx-status", "Manual input: turn on split_conds_to_windows on your windows node, or every window gets every prompt.");
             warn.append(hint);
         }
-        if (n > 1 && info.split === false) {
+        if (n > 1 && info.split === false && !info.splitWired) {
             warn.append("split_conds_to_windows is off on the windows node, so every window would get every prompt.");
             const fix = ctx.button("Turn it on", "Turns on split_conds_to_windows on the windows node", () => {
                 const w = widget(info.windowsNode, "split_conds_to_windows");
@@ -629,11 +707,11 @@ export function installGeiruLayer(ctx) {
     let renderSig = "";
     function signature() {
         if (S.mode === "motion") {
-            return JSON.stringify(["m", S.motion.view, chainClip(), clipCount(), counterWarning(),
+            return JSON.stringify(["m", S.motion.view, chainClip(), chainRead()?.from, chainWired(), chainNote(), clipCount(), counterWarning(),
                 Object.keys(S.motion.clips).filter((k) => String(S.motion.clips[k] ?? "").trim()).join(",")]);
         }
         const i = windowsInfo();
-        return JSON.stringify(["w", panel.clientWidth, S.windows.source, S.windows.manual.context, S.windows.manual.overlap, S.windows.view, i.length, i.context, i.overlap, i.method, i.split, i.ok,
+        return JSON.stringify(["w", panel.clientWidth, S.windows.source, S.windows.manual.context, S.windows.manual.overlap, S.windows.view, i.length, i.context, i.overlap, i.method, i.split, i.ok, i.unknown.join(), i.last.join(), i.splitWired,
             Object.keys(S.windows.prompts).filter((k) => String(S.windows.prompts[k] ?? "").trim()).join(",")]);
     }
     function render() {
@@ -651,9 +729,18 @@ export function installGeiruLayer(ctx) {
         return r;
     };
 
+    const executed = node.onExecuted;
+    node.onExecuted = function (message) {
+        const r = executed?.apply(this, arguments);
+        const real = message?.geiru_run?.[0];
+        if (real && typeof real === "object") lastOwn = real;
+        return r;
+    };
+
     function tick() {
         if (!node.graph) return;
         dropHiddenSockets();
+        labelInputs();
         if (S.mode === "motion") {
             const chain = chainClip();
             if (chain != null && chain !== lastChain) {
@@ -757,6 +844,7 @@ export function installGeiruLayer(ctx) {
         state:() => S,
     };
 
+    labelInputs();
     readState();
     settle();
     lastChain = chainClip();
