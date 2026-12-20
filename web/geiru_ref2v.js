@@ -1,6 +1,7 @@
 // Geiru Reference To Video: the pink of the other Geiru nodes, and a small box that says
 // what the node is getting from Geiru Prompt.
 import { app } from "../../scripts/app.js";
+import { themeNode } from "./geiru_prompt/geiru_theme.mjs?v=g4";
 
 const TITLE_PINK = "#c2407a";
 const BODY_PINK = "#6e2347";
@@ -34,8 +35,19 @@ function infoBox(node, describe) {
   const w = node.addDOMWidget("geiru_info", "geiru-info", box, { serialize: false, hideOnZoom: false, getMinHeight: () => 92, getMaxHeight: () => 92 });
   w.serialize = false;
   let seen = "";
+  let lightNow = null;
   const tick = () => {
     if (!node.graph) return;
+    // light theme: light body and box, dark text; the title bar stays pink
+    // same colours as the Geiru Context Suite nodes: in light theme ComfyUI shows them white title, pink body
+    const light = themeNode(node, BODY_PINK, null, false);
+    if (light !== lightNow) {
+      lightNow = light;
+      box.style.background = light ? "#fbf7f9" : "#000";
+      box.style.color = light ? "#2a2427" : "#ddd";
+      title.style.color = light ? "#b0346b" : "#ed93b1";
+      last.style.color = light ? "#6f666a" : "#999";
+    }
     const [t, l] = describe(node);
     if (t + l !== seen) { seen = t + l; title.textContent = t; line.textContent = l; line.title = l; }
   };

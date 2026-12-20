@@ -9,6 +9,8 @@
 const LOADS = ["MiniMaxH3MotionContextLoadLatent", "GeiruLoadLatent"];
 const SAVES = ["MiniMaxH3MotionContextSaveLatent", "GeiruSaveLatent"];
 const COUNTER = "H3ClownShotCounter";
+import {isLight, themeNode, ink} from "./geiru_theme.mjs?v=g4";
+
 const LOADER = "GeiruMediaLoader";
 const REF2V = ["GeiruReferenceToVideo", "MiniMaxH3ReferenceToVideo"];
 const STATE_WIDGET = "chain_state";
@@ -48,6 +50,19 @@ const CSS = `
 .gpx-vis{position:relative;background:#151214;border:1px solid var(--gpide-border,#5a2a3c);border-radius:7px;overflow:hidden}
 .gpx-vis svg{display:block}
 .gpx-vis .bar{cursor:pointer}
+.geiru-light .gpx-panel select,.geiru-light .gpx-panel button,.geiru-light .gpx-num input,.geiru-light .gpx-vis{background:#fff}
+.geiru-light .gpx-panel button:hover{border-color:#b0346b}
+.geiru-light .gpx-status b,.geiru-light .gpx-math b,.geiru-light .gpx-num input{color:#1f1a1c}
+.geiru-light .gpx-warn{color:#8a5a00}
+.geiru-light .gpx-strip{scrollbar-color:#c2407a #ead9e0}
+.geiru-light .gpx-strip::-webkit-scrollbar-track{background:#ead9e0}
+.geiru-light .gpx-chip{background:#fff;color:#4a4246}
+.geiru-light .gpx-chip.view{border-color:#1f1a1c;color:#1f1a1c}
+.geiru-light .gpx-chip.chain{background:#d4537e;border-color:#c2407a;color:#fff}
+.geiru-light .gpx-chip.chain.view{border-color:#1f1a1c;color:#fff}
+.geiru-light .gpx-chip.add{color:#8d8388}
+.geiru-light .gpx-chip .gpx-x{background:#fff;border-color:#c2407a;color:#b0346b}
+.geiru-light .gpx-chip .gpx-x:hover{background:#c2407a;color:#fff}
 `;
 
 let cssDone = false;
@@ -648,8 +663,8 @@ export function installGeiruLayer(ctx) {
             const has = typeof S.windows.prompts[String(i + 1)] === "string" && S.windows.prompts[String(i + 1)].trim();
             const g = make("g", {class:"bar"});
             g.append(make("rect", {x:X(a), y, width:Math.max(4, X(b) - X(a)), height:barH, rx:4,
-                fill:i % 2 ? "#b0456a" : "#993556", "fill-opacity":has || cur ? 1 : 0.55,
-                stroke:cur ? "#fff" : "none", "stroke-width":cur ? 3 : 0}));
+                fill:i % 2 ? "#b0456a" : "#993556", "fill-opacity":has || cur ? 1 : (isLight() ? 0.8 : 0.55),
+                stroke:cur ? ink() : "none", "stroke-width":cur ? 3 : 0}));
             g.append(make("text", {x:X(a) + 8, y:y + 16, fill:"#fff", "font-size":13, "font-family":"system-ui,sans-serif"}, `W${i + 1}`));
             g.append(make("title", {}, `Window ${i + 1}: frames ${frameOf(a)}–${Math.max(frameOf(a), frameOf(b) - 1)}${has ? "" : " (no prompt yet: uses the window before it)"}`));
             g.addEventListener("click", () => setView(i + 1));
@@ -660,7 +675,7 @@ export function installGeiruLayer(ctx) {
         const sum = new Array(info.total).fill(0);
         info.windows.forEach(([a], i) => weights[i].forEach((w, k) => { sum[a + k] += w; }));
         svg.append(make("text", {x:pad, y:laneTop - 4, fill:"#888", "font-size":11, "font-family":"system-ui,sans-serif"}, "blend weight"));
-        svg.append(make("line", {x1:pad, x2:W - pad, y1:laneTop + laneH, y2:laneTop + laneH, stroke:"#3a2530"}));
+        svg.append(make("line", {x1:pad, x2:W - pad, y1:laneTop + laneH, y2:laneTop + laneH, stroke:isLight() ? "#d9b7c5" : "#3a2530"}));
         info.windows.forEach(([a, b], i) => {
             const cur = i + 1 === v;
             const pts = [];
@@ -670,9 +685,9 @@ export function installGeiruLayer(ctx) {
             }
             if (cur) {
                 svg.append(make("polygon", {points:`${X(a + 0.5).toFixed(1)},${laneTop + laneH} ${pts.join(" ")} ${X(b - 0.5).toFixed(1)},${laneTop + laneH}`,
-                    fill:"#fff", "fill-opacity":0.12}));
+                    fill:ink(), "fill-opacity":0.12}));
             }
-            svg.append(make("polyline", {points:pts.join(" "), fill:"none", stroke:cur ? "#fff" : (i % 2 ? "#e07aa3" : "#c2407a"),
+            svg.append(make("polyline", {points:pts.join(" "), fill:"none", stroke:cur ? ink() : (i % 2 ? "#e07aa3" : "#c2407a"),
                 "stroke-width":cur ? 2.4 : 1.6}));
         });
         const total = info.length / fps;
@@ -707,11 +722,11 @@ export function installGeiruLayer(ctx) {
     let renderSig = "";
     function signature() {
         if (S.mode === "motion") {
-            return JSON.stringify(["m", S.motion.view, chainClip(), chainRead()?.from, chainWired(), chainNote(), clipCount(), counterWarning(),
+            return JSON.stringify(["m", isLight(), S.motion.view, chainClip(), chainRead()?.from, chainWired(), chainNote(), clipCount(), counterWarning(),
                 Object.keys(S.motion.clips).filter((k) => String(S.motion.clips[k] ?? "").trim()).join(",")]);
         }
         const i = windowsInfo();
-        return JSON.stringify(["w", panel.clientWidth, S.windows.source, S.windows.manual.context, S.windows.manual.overlap, S.windows.view, i.length, i.context, i.overlap, i.method, i.split, i.ok, i.unknown.join(), i.last.join(), i.splitWired,
+        return JSON.stringify(["w", isLight(), panel.clientWidth, S.windows.source, S.windows.manual.context, S.windows.manual.overlap, S.windows.view, i.length, i.context, i.overlap, i.method, i.split, i.ok, i.unknown.join(), i.last.join(), i.splitWired,
             Object.keys(S.windows.prompts).filter((k) => String(S.windows.prompts[k] ?? "").trim()).join(",")]);
     }
     function render() {
@@ -741,6 +756,8 @@ export function installGeiruLayer(ctx) {
         if (!node.graph) return;
         dropHiddenSockets();
         labelInputs();
+        root.classList.toggle("gpide-vue", !!root.closest("[data-node-id]"));   // inside a Nodes 2.0 node
+        themeNode(node, "#000000", "#6e2347", false);   // light theme: same as the Geiru Context Suite nodes
         if (S.mode === "motion") {
             const chain = chainClip();
             if (chain != null && chain !== lastChain) {

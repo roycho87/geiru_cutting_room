@@ -18,7 +18,8 @@ import {
     promptRetentionReplacementQuery,
     promptTokenReplacementQuery,
 } from "./geiru_prompt_completion_core.mjs?v=g1";
-import {installGeiruLayer} from "./geiru_prompt_layer.mjs?v=g9";
+import {installGeiruLayer} from "./geiru_prompt_layer.mjs?v=g11";
+import {isLight, themeNode} from "./geiru_theme.mjs?v=g4";
 import {repairLegacyWidgetWidth} from "./geiru_legacy_widget_width.mjs?v=g1";
 import {
     H3_PROMPT_IDE_SETTING_DEFINITIONS,
@@ -254,6 +255,20 @@ function injectStyles() {
       .gpide-ref-card img { width:72px; height:72px; flex:0 0 72px; }
       .gpide-ref-card > .gpide-icon { width:72px; height:72px; flex-basis:72px; padding:20px; }
       .gpide-structure { flex:0 0 auto; }
+      /* Geiru, Nodes 2.0: the panel gets exactly the node's height, so nothing may push it taller (it ran past the
+         bottom of the node). The editor gives up room first and scrolls; whatever still doesn't fit is cut off. */
+      .gpide-root.gpide-vue { min-height:0; height:100%; max-height:100%; }
+      .gpide-root.gpide-vue .gpide-editor-shell { flex:1 1 0; min-height:120px; }
+      .gpide-root.gpide-vue .gpide-editor, .gpide-root.gpide-vue .gpide-plain-wrap,
+      .gpide-root.gpide-vue .gpide-plain-editor { min-height:0; }
+      /* Geiru, ComfyUI light theme: light panels and dark text; pink stays on the accents only */
+      .geiru-light .gpide-root { --gpide-bg:#fbf7f9; --gpide-panel:#f3e9ee; --gpide-border:#d9b7c5; --gpide-accent:#b0346b;
+        --gpide-section:#a12c61; --comfy-input-bg:#ffffff; --gpide-text:#1f1a1c; }
+      .geiru-light .gpide-root select { background:#ffffff; }
+      .geiru-light .gpide-problem-error { color:#b3261e; }
+      .geiru-light .gpide-problem-warning { color:#8a5a00; }
+      .geiru-light .gpide-token-thumb, .geiru-light .gpide-ref-card img,
+      .geiru-light .gpide-ref-card > .gpide-icon { background:rgba(0,0,0,.07); }
 `;
     document.head.append(style);
 }
@@ -813,7 +828,20 @@ function mountEditor(node) {
     for (const eventName of ["copy", "cut", "paste"]) {
         root.addEventListener(eventName, (event) => event.stopPropagation());
     }
-    root.addEventListener("wheel", (event) => event.stopPropagation());
+    root.addEventListener("wheel", (event) => {
+        event.stopPropagation();
+        // Nodes 2.0 takes the wheel for the canvas before it gets here, so the rich editor never scrolled.
+        // If the page's own scrolling was cancelled, scroll the box under the mouse ourselves.
+        if (!event.defaultPrevented || event.ctrlKey || event.metaKey) return;
+        let box = event.target?.nodeType === 1 ? event.target : event.target?.parentElement;
+        for (; box && root.contains(box); box = box.parentElement) {
+            if (box.scrollHeight > box.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(box).overflowY)) {
+                const step = event.deltaMode === 1 ? 32 : event.deltaMode === 2 ? box.clientHeight : 1;
+                box.scrollTop += event.deltaY * step;
+                return;
+            }
+        }
+    });
 
     const storedMode = H3_MODES.some(
         (item) => !item.contextOnly && item.id === node.properties[MODE_PROPERTY],
@@ -1703,6 +1731,8 @@ function mountEditor(node) {
     shell.classList.toggle("gpide-plain", !state.richText);
     state.editor = element("div", "gpide-editor");
     state.editor.contentEditable = "true";
+    // tells ComfyUI's Nodes 2.0 to leave the mouse wheel to this box, the way it does for a text area
+    state.editor.dataset.captureWheel = "true";
     state.editor.spellcheck = true;
     state.editor.tabIndex = 0;
     state.editor.setAttribute("role", "textbox");
@@ -1991,6 +2021,7 @@ app.registerExtension({
                 const result = created?.apply(this, arguments);
                 this.color = "#c2407a";
                 this.bgcolor = "#000000";
+                isLight();
                 setTimeout(() => mountEditor(this), 0);
                 return result;
             };

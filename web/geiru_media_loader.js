@@ -5,6 +5,7 @@
 // carries references forward to the next clip, and can send an older clip's reference to the current one.
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
+import { isLight, themeNode } from "./geiru_prompt/geiru_theme.mjs?v=g4";
 
 const NODE = "GeiruMediaLoader";
 const PROMPT = "GeiruPrompt";
@@ -62,6 +63,22 @@ const CSS = `
 .gml-th img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
 .gml-th span{position:absolute;bottom:0;left:0;right:0;font-size:8px;background:#000b;text-align:center;color:#ddd}
 .gml-msg{color:#f0b35a;min-height:14px}
+.geiru-light .gml-root{color:#2a2427}
+.geiru-light .gml-in{background:#fbf7f9;border-color:#d9b7c5}
+.geiru-light .gml-hd,.geiru-light .gml-lab{color:#6f666a}
+.geiru-light .gml-hd b,.geiru-light .gml-box .t{color:#b0346b}
+.geiru-light .gml-follow,.geiru-light .gml-box{background:#f3e9ee;border-color:#d9b7c5}
+.geiru-light .gml-wb{border-color:#1f1a1c}
+.geiru-light .gml-dim,.geiru-light .gml-row{color:#6f666a}
+.geiru-light .gml-btn{background:#fff;border-color:#d9b7c5;color:#2a2427}
+.geiru-light .gml-btn:hover{border-color:#b0346b}
+.geiru-light .gml-slot,.geiru-light .gml-wide{background:#fff;border-color:#d9b7c5;color:#8d8388}
+.geiru-light .gml-slot.on,.geiru-light .gml-wide.on{border-color:#d4537e}
+.geiru-light .gml-wide.on{color:#2a2427}
+.geiru-light .gml-slot.missing,.geiru-light .gml-wide.missing{border-color:#e24b4a;color:#b3261e}
+.geiru-light .gml-th{background:#fff;border-color:#d9b7c5;color:#b0346b}
+.geiru-light .gml-th:hover{border-color:#1f1a1c}
+.geiru-light .gml-msg{color:#8a5a00}
 `;
 let cssDone = false;
 function injectCss() {
@@ -482,6 +499,7 @@ function mount(node) {
   const timer = window.setInterval(() => {
     if (!node.graph) return;
     dropHiddenSockets();
+    themeNode(node, "#000000", "#6e2347", false);   // light theme: same as the Geiru Context Suite nodes
     if (signature() !== sig) render(true);
   }, 500);
   const removed = node.onRemoved;
@@ -503,6 +521,7 @@ app.registerExtension({
       const r = created?.apply(this, arguments);
       this.color = TITLE_PINK;
       this.bgcolor = "#000000";
+      isLight();
       setTimeout(() => mount(this), 0);
       return r;
     };

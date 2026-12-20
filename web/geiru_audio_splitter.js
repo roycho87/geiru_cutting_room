@@ -14,6 +14,22 @@ const ROUTE = "/geiru_audio_splitter";
 const FPS = 24;
 const TITLE_PINK = "#c2407a";
 const BODY_PINK = "#000000";   // black body, like Geiru Save / Load Latent
+const LIGHT_BODY = "#6e2347";  // ComfyUI light theme: the Geiru Context Suite's body colour (the theme shows it pink)
+
+// ComfyUI's light themes lighten every node (LiteGraph.nodeLightness above 0). Then the body takes the Geiru Context
+// Suite's colours and the panel turns light; a body colour the user picked is left alone.
+function lightTheme() {
+  const v = Number(globalThis.LiteGraph?.nodeLightness);
+  const on = Number.isFinite(v) && v > 0;
+  document.documentElement.classList.toggle("geiru-light", on);
+  return on;
+}
+function themeSplitter(node) {
+  const want = lightTheme() ? LIGHT_BODY : BODY_PINK;
+  if ([BODY_PINK, LIGHT_BODY].includes(String(node.bgcolor || "").toLowerCase()) && node.bgcolor !== want) {
+    node.bgcolor = want; node.setDirtyCanvas?.(true, true);
+  }
+}
 const HIDDEN = ["audio_file", "audio_vae", "clip_seconds", "overlap_frames", "number_of_clips", "split_name", "vc_state", "edit_state", "bypass"];
 const VC_DEFAULT = { use: "original", source: "", target: "", converted: "", language: "English", device: "auto",
   exaggeration: 0.5, temperature: 0.8, cfg_weight: 0.5, passes: 1, chunk: 30, chunk_method: "smart" };
@@ -143,6 +159,38 @@ const CSS = `
 .gas-side .gas-hd{margin-bottom:0;}
 .gas-b.sp{display:inline-flex;align-items:center;gap:3px;}
 .gas-tb .gas-b.sp input{width:46px;height:16px;background:#1a1a1a;border:1px solid #555;text-align:right;}
+
+/* ComfyUI light theme: light panels and dark text, like the other Geiru nodes. The waveform and editor stay dark. */
+.geiru-light .gas{color:#2a2427;}
+.geiru-light .gas-credit,.geiru-light .gas-gl,.geiru-light .gas-dim,.geiru-light .gas-msg{color:#6f666a;}
+.geiru-light .gas-pn,.geiru-light .gas-sepbar,.geiru-light .gas-side{background:#fbf7f9;border-color:#d9b7c5;color:#2a2427;}
+.geiru-light .gas-file,.geiru-light .gas-w,.geiru-light .gas-trfull,.geiru-light .gas-pick,.geiru-light .gas-dd-b{background:#fff;color:#2a2427;border-color:#d9b7c5;}
+.geiru-light .gas-file .dim,.geiru-light .gas-w>span,.geiru-light .gas-lb,.geiru-light .gas-hd,.geiru-light .gas-ic,.geiru-light .gas-tb .lab,.geiru-light .gas-dd-more,.geiru-light .gas-sess .hint,.geiru-light .gas-sess .it .d,.geiru-light .gas-dd-i .d{color:#6f666a;}
+.geiru-light .gas-ic:hover{color:#1f1a1c;}
+.geiru-light .gas-hd{border-bottom-color:#e4d0d9;}
+.geiru-light .gas-w input,.geiru-light .gas-w select,.geiru-light .gas-out,.geiru-light .gas-adv,.geiru-light .gas-by{color:#2a2427;}
+.geiru-light .gas-w input:focus{background:#f3e9ee;}
+.geiru-light .gas-w select option,.geiru-light .gas-pick option{background:#fff;color:#2a2427;}
+.geiru-light .gas-b,.geiru-light .gas-tab,.geiru-light .gas-pm,.geiru-light .gas-spin span,.geiru-light .gas-dd-i .p{background:#fff;border-color:#d9b7c5;color:#2a2427;}
+.geiru-light .gas-b:hover,.geiru-light .gas-tab:hover{background:#f3e9ee;}
+.geiru-light .gas-b.pk,.geiru-light .gas-tab.on,.geiru-light .gas-seg span.on{background:#c2407a;border-color:#a8336a;color:#fff;}
+.geiru-light .gas-b.pk:hover{background:#a8336a;}
+.geiru-light .gas-b.rec{color:#b3261e;border-color:#e08a8a;}
+.geiru-light .gas-b.rec.on,.geiru-light .gas-b.pk.stop{background:#b3261e;color:#fff;}
+.geiru-light .gas-b.t.on,.geiru-light .gas-b.tg.on{border-color:#2a9d7d;color:#1f7a61;}
+.geiru-light .gas-tab.act{color:#b0346b;}
+.geiru-light .gas-seg{border-color:#d9b7c5;}.geiru-light .gas-seg span{color:#4a4246;}
+.geiru-light .gas-sepbar select,.geiru-light .gas-tb input,.geiru-light .gas-sess input,.geiru-light .gas-dd-pop input,.geiru-light .gas-tb .gas-b.sp input{background:#fff;color:#2a2427;border-color:#d9b7c5;}
+.geiru-light .gas-bar{background:#ead9e0;}
+.geiru-light .gas-latnote{background:#f9e6ee;color:#7a2349;}
+.geiru-light .gas-sess,.geiru-light .gas-dd-pop{background:#fff;box-shadow:0 6px 18px #0003;}
+.geiru-light .gas-sess .it,.geiru-light .gas-dd-i{color:#2a2427;}
+.geiru-light .gas-sess .it:hover,.geiru-light .gas-dd-i:hover,.geiru-light .gas-pm:hover,.geiru-light .gas-spin span:hover{background:#f3e9ee;color:#1f1a1c;}
+.geiru-light .gas-dd-i.on,.geiru-light .gas-file .nm:hover{color:#b0346b;}
+.geiru-light .gas-trc{color:#2a2427;}.geiru-light .gas-trc:hover{background:#f3e9ee;}
+.geiru-light .gas-trc.on{background:#c2407a;color:#fff;}.geiru-light .gas-trc.on b{color:#fff;}
+.geiru-light .gas-trc b{color:#b0346b;}
+.geiru-light .gas-sep{background:#d9b7c5;}
 `;
 
 let cssOnce = false;
@@ -2055,6 +2103,10 @@ app.registerExtension({
     nodeType.prototype.onNodeCreated = function () {
       const r = onCreated?.apply(this, arguments);
       this.color = TITLE_PINK; this.bgcolor = BODY_PINK;
+      themeSplitter(this);
+      const node = this, timer = setInterval(() => { if (node.graph) themeSplitter(node); }, 700);
+      const removed = this.onRemoved;
+      this.onRemoved = function () { clearInterval(timer); return removed?.apply(this, arguments); };
       for (const n of HIDDEN) hideWidget(W(this, n));
       dropHiddenSockets(this);
       optLabels(this);
