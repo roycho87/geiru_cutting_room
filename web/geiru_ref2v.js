@@ -34,6 +34,15 @@ function infoBox(node, describe) {
   last.style.cssText += ";white-space:nowrap;overflow:hidden;text-overflow:ellipsis";
   const w = node.addDOMWidget("geiru_info", "geiru-info", box, { serialize: false, hideOnZoom: false, getMinHeight: () => 92, getMaxHeight: () => 92 });
   w.serialize = false;
+  // The box is added just after the node is made, when the node already has its size: give the node room for it,
+  // once. It only ever grows to the smallest size that fits (the box is a fixed 92 px), so nothing can run away.
+  const makeRoom = () => {
+    if (!node.graph || !node.size) return;
+    const need = node.computeSize?.();
+    if (need && node.size[1] < need[1]) { node.setSize([Math.max(node.size[0], need[0]), need[1]]); node.setDirtyCanvas?.(true, true); }
+  };
+  makeRoom();
+  requestAnimationFrame(makeRoom);
   let seen = "";
   let lightNow = null;
   const tick = () => {
