@@ -1,17 +1,13 @@
-# Geiru Audio Splitter
+# Geiru Cutting Room
 
-A ComfyUI node for making long MiniMax H3 videos with one long audio track. Load or record the audio, edit it, and split it into H3-length clips. Each run gives out the clip for the current shot, as plain audio and as a masked audio latent that's ready for the sampler.
+ComfyUI nodes for making long MiniMax H3 videos, shot by shot or window by window.
 
-It's a panel that sits in your workflow and works with buttons.
-
-## Why I made it
-I made this to help others create videos like the ones I make of Geiru Toneido, the character I regularly post with, using MiniMax H3. H3 makes short clips, so a long video with one continuous voice or song has to be built shot by shot, and each shot needs the right piece of the audio, cut to H3's frame lengths.
-
-I was doing that with my own [audio splitter workflow](https://github.com/roycho87/workflows/tree/main/workflows/minimax_continuous_audio_splitter). This node is based on that workflow and uses the same clip math.
-
-I made it so that anybody can do the same thing, by putting a voice recorder, a voice changer, an audio editor, transcription and the clip splitting all into one node that you can download for free.
-
-It's my Clown Creator: the audio side of how I make Geiru.
+| Node | What it does |
+|---|---|
+| **Geiru Prompt** | One prompt editor that holds a prompt for every window or every clip of a chain. |
+| **Geiru Media Loader** | Holds the reference pictures, videos and audio for each clip or window. |
+| **Geiru Reference To Video** | MiniMax H3 Reference To Video, fed by the two nodes above. One conditioning per window. |
+| **Geiru Audio Splitter** | Load, record, edit and split one long audio track into H3-length clips, one per shot. |
 
 ---
 
@@ -32,9 +28,93 @@ pip install -r ComfyUI/custom_nodes/geiru_cutting_room/requirements.txt
 
 No other node packs are needed. Separate (Demucs), Transcribe (Whisper) and the voice changer (ChatterBox) are built in. Each downloads its model the first time you use it. The voice changer also uses ChatterBox weights you already have in `models/TTS/chatterbox/English/`, if TTS Audio Suite put them there.
 
-**Optional:** **[Geiru Context Suite](https://github.com/roycho87/geiru_context_suite)**, so the node can read the shot number from the Geiru Shot Counter by itself.
+**Optional:** **[Geiru Context Suite](https://github.com/roycho87/geiru_context_suite)**. The nodes here work with its Hybrid Windows, Save / Load Latent, Chain and Shot Counter: the Audio Splitter reads the shot number from the Geiru Shot Counter by itself, and Geiru Save Latent saves each clip's prompt and reference links from Geiru Prompt.
 
 ---
+
+---
+
+# Geiru Prompt, Media Loader and Reference To Video
+
+Three nodes that keep the prompts and reference files for a whole video in one place, so you don't need a prompt node and a set of Load Image nodes for every clip or window.
+
+**Wiring**
+- Geiru Media Loader `references` → Geiru Prompt and Geiru Reference To Video
+- Geiru Prompt `prompt` → Geiru Reference To Video
+- Geiru Reference To Video replaces MiniMax H3 Reference To Video
+
+## Geiru Prompt
+One prompt editor that holds a prompt for every window or every clip. The editor is a copy of ethanfel's H3 Prompt IDE.
+
+Pick the mode at the top:
+
+**Context Windows** (default): one prompt per window of one long render.
+- The node shows the windows as bars, with the overlaps striped and a blend line under them. Click a bar to write that window's prompt.
+- **Window settings from:** *Geiru Hybrid* reads context length and overlap from the Geiru Hybrid Windows node. *Manual input* lets you type them, for any other context windows node.
+- The total length is read from Geiru Reference To Video. The bars update as you change settings.
+- Turn on `split_conds_to_windows` on your windows node. With Geiru Hybrid, the node warns you and has a button for it.
+
+**Context Motion**: one prompt per clip of a chain.
+- A row of clip numbers. Click one, or use the arrows, to look at that clip's prompt. Pink is the clip the chain is on, the white border is the clip you're looking at.
+- **Set chain to clip N** sets Save Latent to that clip and Load Latent to the one before it, so the next run makes that clip again. Looking through clips never moves the chain.
+- **+** adds the next clip with a copy of the last prompt. The **✕** on the last clip removes it, if it hasn't been made yet.
+- If you press Approve without adding a clip, the next clip uses the most recent prompt.
+- Works with Geiru Save / Load Latent and with H3 Motion Context's. Set the Geiru Shot Counter to "follow motion context" so it follows when you go back.
+
+**References** opens a box with this clip's or window's pictures, videos and audio. Click one to put its tag in the prompt. Drag the box's corner to resize it.
+
+The `prompt` output is plain text, so in Context Motion mode it also works with the stock Reference To Video node.
+
+## Geiru Media Loader
+Holds the reference files for each clip or window: up to 9 pictures, 3 videos and 3 audio files.
+
+- It follows Geiru Prompt. Look at clip 4 there and the loader shows clip 4's files.
+- **Links only.** Files you add are put in `ComfyUI/input/geiru_media/` and the node only remembers where they are. Leave them there.
+- **References carry forward.** A new clip starts with the files of the clip before it. Each file shows where it came from.
+- **Other references in this chain:** files other clips used that the current one doesn't. Click one to bring it in.
+- A file that was moved or deleted is marked "file missing".
+- `audio` (optional): this clip's audio from Geiru Audio Splitter. It becomes the first audio reference.
+
+## Geiru Reference To Video
+MiniMax H3 Reference To Video, fed by the two nodes above. It runs the stock node's own code.
+
+| Input | What it's for |
+|---|---|
+| clip, vae, audio_vae | Same as the stock node |
+| prompt | From Geiru Prompt (or any text) |
+| references | From Geiru Media Loader |
+| width, height, length, ref_image_size | Same as the stock node |
+
+Outputs: `positive` and `LATENT`, same as the stock node.
+
+- **Context Motion:** it encodes the current clip's prompt and files once, like the stock node.
+- **Context Windows:** it makes one conditioning per window, each from that window's prompt and files. This replaces one Reference To Video node per window joined with Conditioning Combine.
+- Every window gets the prompt you wrote for it. Stock ComfyUI picks a window's prompt by where the window's middle falls, so when the last two windows overlap a lot they can both get the last prompt. This node arranges the list so each window gets its own.
+
+## Saving the prompt with each clip
+**Geiru Save Latent** (Geiru Context Suite 1.1.45 or newer) writes each clip's prompt, conditioning, LoRAs and reference links into the clip's file. With the nodes above in the workflow it picks them up by itself, with no extra wires.
+
+The prompt, conditioning and LoRAs are saved the way NikoDemon80's H3 Motion Context saves them, so its Chain Upscale and Chain Prompt can read them.
+
+With H3 Motion Context's own Save Latent, wire Geiru Prompt's `prompt` into its `prompt` input and Geiru Reference To Video's `positive` into its `conditioning` input.
+
+---
+
+# Geiru Audio Splitter
+
+
+A ComfyUI node for making long MiniMax H3 videos with one long audio track. Load or record the audio, edit it, and split it into H3-length clips. Each run gives out the clip for the current shot, as plain audio and as a masked audio latent that's ready for the sampler.
+
+It's a panel that sits in your workflow and works with buttons.
+
+## Why I made it
+I made this to help others create videos like the ones I make of Geiru Toneido, the character I regularly post with, using MiniMax H3. H3 makes short clips, so a long video with one continuous voice or song has to be built shot by shot, and each shot needs the right piece of the audio, cut to H3's frame lengths.
+
+I was doing that with my own [audio splitter workflow](https://github.com/roycho87/workflows/tree/main/workflows/minimax_continuous_audio_splitter). This node is based on that workflow and uses the same clip math.
+
+I made it so that anybody can do the same thing, by putting a voice recorder, a voice changer, an audio editor, transcription and the clip splitting all into one node that you can download for free.
+
+It's my Clown Creator: the audio side of how I make Geiru.
 
 ## How it works
 1. Load an audio file or a video from your input folder (a video's sound is pulled out for you), or record from your mic. Click the file name to search your input folder.
@@ -121,6 +201,8 @@ Runs Whisper on the full audio and on each clip by itself. It runs in the backgr
 
 ---
 
+---
+
 ## Example workflow: Geiru Christmas Special
 [`example_workflows/Geiru_Christmas_Special.json`](example_workflows/Geiru_Christmas_Special.json) makes a music video from one long song, shot by shot: the Audio Splitter gives each shot its piece of the song, Geiru Context carries each shot into the next with degradation protection, and the Clip Combiner joins the clips at the end. The notes in the workflow explain each node, how to run the chain and how to join the clips.
 
@@ -131,11 +213,19 @@ Runs Whisper on the full audio and on each clip by itself. It runs in the backgr
 ---
 
 ## Credits
+**Geiru Prompt, Media Loader and Reference To Video**
+- **[ethanfel](https://github.com/ethanfel/ComfyUI-H3-Prompt-IDE)**: Geiru Prompt's editor is a copy of his H3 Prompt IDE (GPL-3.0). His README credits **[nkxx188](https://github.com/nkxx188/ComfyUI-MiniMaxH3-Easy)**'s MiniMaxH3-Easy for the reference previews and **[pekkAi-dev](https://github.com/pekkAi-dev/ComfyUI-LegacyWidgetWidthFix)** for the widget width fix.
+- **[Adudeguyman](https://github.com/Adudeguyman/ComfyUI-Fantastic-MiniMaxH3-PromptBuilder)**: Geiru Media Loader follows the media loader in Fantastic MiniMax H3 Prompt Builder and uses its file loading code (MIT). Parts of his pack come from **[Luisa](https://github.com/Luisacaotica/ComfyUI-MiniMaxH3Mod)**'s ComfyUI-MiniMaxH3Mod (MIT).
+- **[Kijai](https://github.com/kijai/ComfyUI-KJNodes)**: Geiru Prompt's window display follows the idea of his Context Windows Visualizer.
+- **[NikoDemon80](https://github.com/NikoDemon80/ComfyUI-H3-Motion-Context)**: Geiru Prompt's Context Motion mode works with the Save / Load Latent nodes of his H3 Motion Context, and with Geiru's copies of them.
+- See also **[Trent](https://github.com/TrentHunter82/TrentNodes)**'s Window Prompts, a separate take on per-window prompts.
+
+**Geiru Audio Splitter**
 - **[Nekodificador](https://github.com/Nekodificador/ComfyUI-NKD-Preview-Tools)**: the editor's layout follows his NKD Audio Timeline (GPL-3.0).
 - **[diodiogod](https://github.com/diodiogod/TTS-Audio-Suite)**: the ChatterBox voice changer is built in from TTS Audio Suite (MIT). ChatterBox is by Resemble AI (MIT).
 - **[Trent](https://github.com/TrentHunter82/TrentNodes)**: Transcribe is built in from TrentNodes' Whisper code (MIT).
 - **[christian-byrne](https://github.com/christian-byrne/audio-separation-nodes-comfyui)**: Separate runs Demucs (by Meta, MIT) the way his audio separation nodes do.
-- **[Adudeguyman](https://github.com/Adudeguyman/ComfyUI-Fantastic-MiniMaxH3-PromptBuilder)**: the file loader ideas come from Fantastic MiniMax H3 Prompt Builder.
+- **[Adudeguyman](https://github.com/Adudeguyman/ComfyUI-Fantastic-MiniMaxH3-PromptBuilder)**: the Audio Splitter's file loader ideas come from Fantastic MiniMax H3 Prompt Builder.
 
 Made by roycho87 with Claude.
 
