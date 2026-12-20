@@ -66,7 +66,7 @@ The way Separate runs it follows christian-byrne's audio-separation-nodes-comfyu
 https://github.com/christian-byrne/audio-separation-nodes-comfyui
 
 ## Media loading code, from ComfyUI-Fantastic-MiniMaxH3-PromptBuilder by Adudeguyman
-https://github.com/Adudeguyman/ComfyUI-Fantastic-MiniMaxH3-PromptBuilder (geiru_media_io.py, unchanged; Geiru Media Loader's layout follows his Media Loader)
+https://github.com/Adudeguyman/ComfyUI-Fantastic-MiniMaxH3-PromptBuilder (geiru_media_io.py, unchanged; Geiru Media Loader's layout follows his Media Loader; web/geiru_media_trim.mjs is a cut-down copy of his trim editor)
 
 ```
 MIT License

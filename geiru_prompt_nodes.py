@@ -283,19 +283,33 @@ def load_sets(state, mode, indexes, audio=None):
     sets_src = (((state or {}).get(mode) or {}).get("sets")) or {}
     cache = {}
 
+    def trim_of(item):
+        """(start, end) seconds set in the trim popup, or (None, None) for the whole file."""
+        t = item.get("trim") if isinstance(item, dict) else None
+        if not isinstance(t, dict):
+            return None, None
+        try:
+            start = max(0.0, float(t.get("start") or 0.0)) or None
+            end = float(t.get("end") or 0.0)
+            end = end if end > (start or 0.0) else None
+        except (TypeError, ValueError):
+            return None, None
+        return start, end
+
     def decode(kind, item, what):
-        key = (kind, item.get("file"))
+        start, end = trim_of(item)
+        key = (kind, item.get("file"), start, end)
         if key not in cache:
             try:
                 if kind == "picture":
                     cache[key] = media_io.load_image(item["file"])
                 elif kind == "video":
-                    cache[key] = media_io.load_video_frames(item["file"])
+                    cache[key] = media_io.load_video_frames(item["file"], start=start, end=end)
                 elif kind == "soundtrack":
-                    cache[key] = (media_io.extract_audio(item["file"])
+                    cache[key] = (media_io.extract_audio(item["file"], start=start, end=end)
                                   if media_io.probe(item["file"]).get("has_audio") else None)
                 else:
-                    cache[key] = media_io.load_audio(item["file"])
+                    cache[key] = media_io.load_audio(item["file"], start=start, end=end)
             except Exception as exc:
                 raise RuntimeError("Geiru Media Loader: %s uses %r, which could not be loaded (%s). If the file "
                                    "was moved or deleted from the input folder, put it back or remove it from "

@@ -6,6 +6,7 @@
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 import { isLight, themeNode } from "./geiru_prompt/geiru_theme.mjs?v=g4";
+import { openTrim, trimLabel } from "./geiru_media_trim.mjs?v=g1";
 
 const NODE = "GeiruMediaLoader";
 const PROMPT = "GeiruPrompt";
@@ -63,6 +64,11 @@ const CSS = `
 .gml-th img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
 .gml-th span{position:absolute;bottom:0;left:0;right:0;font-size:8px;background:#000b;text-align:center;color:#ddd}
 .gml-msg{color:#f0b35a;min-height:14px}
+.gml-trim{cursor:pointer;color:#ddd;padding:0 4px;flex:0 0 auto}
+.gml-trim:hover{color:#fff}
+.gml-cut{flex:0 0 auto;font-size:9px;padding:1px 5px;border-radius:8px;background:#c2407a;color:#fff;white-space:nowrap}
+.geiru-light .gml-trim{color:#4a4246}
+.geiru-light .gml-trim:hover{color:#1f1a1c}
 .geiru-light .gml-root{color:#2a2427}
 .geiru-light .gml-in{background:#fbf7f9;border-color:#d9b7c5}
 .geiru-light .gml-hd,.geiru-light .gml-lab{color:#6f666a}
@@ -277,6 +283,24 @@ function mount(node) {
     writeState();
     render(true);
   }
+  // Trim a video or audio reference. The trim belongs to the clip or window being viewed: its own copy of the
+  // item gets it, so earlier clips keep theirs, and a later clip that carries the file forward keeps this one.
+  function trimItem(item) {
+    const { mode, index } = target();
+    const shown = setFor(mode, index).filter((x) => x.kind === item.kind);
+    const at = shown.indexOf(item);
+    openTrim({
+      item, url: viewUrl(item.file),
+      onApply: (trim, duration) => {
+        const own = ownSet(mode, index).filter((x) => x.kind === item.kind)[at];
+        if (!own || own.file !== item.file) return;
+        if (trim) own.trim = trim; else delete own.trim;
+        own.duration = duration;
+        writeState();
+        render(true);
+      },
+    });
+  }
   function removeItem(item) {
     const { mode, index } = target();
     const set = ownSet(mode, index);
@@ -391,7 +415,15 @@ function mount(node) {
         ? `Video ${t?.ordinal ?? index}${it.has_audio ? " + its sound" : ""} · ${it.name}`
         : `Audio ${t?.ordinal ?? index} · ${it.name}`;
       const nm = el("span", "nm", label); nm.title = it.name;
-      w.append(nm, badge(it, f));
+      w.append(nm);
+      const cut = trimLabel(it);
+      if (cut) { const c = el("span", "gml-cut", `✂ ${cut}`); c.title = "Only this part of the file is sent"; w.append(c); }
+      w.append(badge(it, f));
+      if (!missing) {
+        const tr = el("span", "gml-trim", "✂"); tr.title = `Trim this ${kind} for ${word(f.mode)} ${f.view}`;
+        tr.addEventListener("click", () => trimItem(it));
+        w.append(tr);
+      }
       const x = el("span", "gml-x", "✕"); x.addEventListener("click", () => removeItem(it));
       w.append(x);
       return w;

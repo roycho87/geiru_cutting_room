@@ -80,6 +80,7 @@ Holds the reference files for each clip or window: up to 9 pictures, 3 videos an
 - **Other references in this chain:** files other clips used that the current one doesn't. Click one to bring it in.
 - A file that was moved or deleted is marked "file missing".
 - `audio splitter` (optional): this clip's audio from Geiru Audio Splitter. It becomes the first audio reference.
+- **Trim (✂):** every video and audio card has a ✂ button that opens a trim popup. Drag the two handles (or type start and end, or press `[` and `]` at the playhead) to keep only part of the file. Space plays the kept part, the mouse wheel zooms, and audio shows a waveform. The card then shows the kept part, and the popup warns when it is under 2 or over 15 seconds, the reference lengths MiniMax H3 was trained on. A trim belongs to the clip or window you're looking at and carries forward with the file; a trimmed video's own sound is trimmed with it.
 
 ## Geiru Reference To Video
 MiniMax H3 Reference To Video, fed by the two nodes above. It runs the stock node's own code.
@@ -221,7 +222,7 @@ Runs Whisper on the full audio and on each clip by itself. It runs in the backgr
 ## Credits
 **Geiru Prompt, Media Loader and Reference To Video**
 - **[ethanfel](https://github.com/ethanfel/ComfyUI-H3-Prompt-IDE)**: Geiru Prompt's editor is a copy of his H3 Prompt IDE (GPL-3.0). His README credits **[nkxx188](https://github.com/nkxx188/ComfyUI-MiniMaxH3-Easy)**'s MiniMaxH3-Easy for the reference previews and **[pekkAi-dev](https://github.com/pekkAi-dev/ComfyUI-LegacyWidgetWidthFix)** for the widget width fix.
-- **[Adudeguyman](https://github.com/Adudeguyman/ComfyUI-Fantastic-MiniMaxH3-PromptBuilder)**: Geiru Media Loader follows the media loader in Fantastic MiniMax H3 Prompt Builder and uses its file loading code (MIT). Parts of his pack come from **[Luisa](https://github.com/Luisacaotica/ComfyUI-MiniMaxH3Mod)**'s ComfyUI-MiniMaxH3Mod (MIT).
+- **[Adudeguyman](https://github.com/Adudeguyman/ComfyUI-Fantastic-MiniMaxH3-PromptBuilder)**: Geiru Media Loader follows the media loader in Fantastic MiniMax H3 Prompt Builder and uses its file loading code and a cut-down copy of its trim editor (MIT). Parts of his pack come from **[Luisa](https://github.com/Luisacaotica/ComfyUI-MiniMaxH3Mod)**'s ComfyUI-MiniMaxH3Mod (MIT).
 - **[Kijai](https://github.com/kijai/ComfyUI-KJNodes)**: Geiru Prompt's window display follows the idea of his Context Windows Visualizer.
 - **[NikoDemon80](https://github.com/NikoDemon80/ComfyUI-H3-Motion-Context)**: Geiru Prompt's Motion Context mode works with the Save / Load Latent nodes of his H3 Motion Context, and with Geiru's copies of them.
 - See also **[Trent](https://github.com/TrentHunter82/TrentNodes)**'s Window Prompts, a separate take on per-window prompts.
