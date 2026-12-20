@@ -214,7 +214,7 @@ Runs Whisper on the full audio and on each clip by itself. It runs in the backgr
 
 **🎁 Easter egg:** as saved, the workflow is set up for a Christmas special. Get the song and the two pictures, then press **Chain**: it makes a 12-clip chain of the whole song with the current settings.
 - **The song:** [We Wish You A Merry Christmas (Lounge Vocal)](https://pixabay.com/music/christmas-we-wish-you-a-merry-christmas-lounge-vocal-featured-anya-saribekyan-646632/) by Art_Roseman, vocals by Anya Saribekyan, on Pixabay. Put it in `ComfyUI/input/geiru_audio/`.
-- **The pictures:** [`Santa_Geiru.png`](example_workflows/Santa_Geiru.png) and [`Christmas_Morning.png`](example_workflows/Christmas_Morning.png), in `example_workflows`. Put them in `ComfyUI/input`.
+- **The pictures:** [`Santa_Geiru.png`](example_workflows/media/Santa_Geiru.png) and [`Christmas_Morning.png`](example_workflows/media/Christmas_Morning.png), in `example_workflows/media`. Put them in `ComfyUI/input`.
 
 ---
 
