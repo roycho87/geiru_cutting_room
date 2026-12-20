@@ -54,7 +54,7 @@ Pick the mode at the top:
 - The total length is read from Geiru Reference To Video. The bars update as you change settings.
 - Turn on `split_conds_to_windows` on your windows node. With Geiru Hybrid, the node warns you and has a button for it.
 
-**Context Motion**: one prompt per clip of a chain.
+**Motion Context**: one prompt per clip of a chain.
 - A row of clip numbers. Click one, or use the arrows, to look at that clip's prompt. Pink is the clip the chain is on, the white border is the clip you're looking at.
 - **Set chain to clip N** sets Save Latent to that clip and Load Latent to the one before it, so the next run makes that clip again. Looking through clips never moves the chain.
 - **+** adds the next clip with a copy of the last prompt. The **✕** on the last clip removes it, if it hasn't been made yet.
@@ -63,7 +63,7 @@ Pick the mode at the top:
 
 **References** opens a box with this clip's or window's pictures, videos and audio. Click one to put its tag in the prompt. Drag the box's corner to resize it.
 
-The `prompt` output is plain text, so in Context Motion mode it also works with the stock Reference To Video node.
+The `prompt` output is plain text, so in Motion Context mode it also works with the stock Reference To Video node.
 
 ## Geiru Media Loader
 Holds the reference files for each clip or window: up to 9 pictures, 3 videos and 3 audio files.
@@ -87,7 +87,7 @@ MiniMax H3 Reference To Video, fed by the two nodes above. It runs the stock nod
 
 Outputs: `positive` and `LATENT`, same as the stock node.
 
-- **Context Motion:** it encodes the current clip's prompt and files once, like the stock node.
+- **Motion Context:** it encodes the current clip's prompt and files once, like the stock node.
 - **Context Windows:** it makes one conditioning per window, each from that window's prompt and files. This replaces one Reference To Video node per window joined with Conditioning Combine.
 - Every window gets the prompt you wrote for it. Stock ComfyUI picks a window's prompt by where the window's middle falls, so when the last two windows overlap a lot they can both get the last prompt. This node arranges the list so each window gets its own.
 
@@ -217,7 +217,7 @@ Runs Whisper on the full audio and on each clip by itself. It runs in the backgr
 - **[ethanfel](https://github.com/ethanfel/ComfyUI-H3-Prompt-IDE)**: Geiru Prompt's editor is a copy of his H3 Prompt IDE (GPL-3.0). His README credits **[nkxx188](https://github.com/nkxx188/ComfyUI-MiniMaxH3-Easy)**'s MiniMaxH3-Easy for the reference previews and **[pekkAi-dev](https://github.com/pekkAi-dev/ComfyUI-LegacyWidgetWidthFix)** for the widget width fix.
 - **[Adudeguyman](https://github.com/Adudeguyman/ComfyUI-Fantastic-MiniMaxH3-PromptBuilder)**: Geiru Media Loader follows the media loader in Fantastic MiniMax H3 Prompt Builder and uses its file loading code (MIT). Parts of his pack come from **[Luisa](https://github.com/Luisacaotica/ComfyUI-MiniMaxH3Mod)**'s ComfyUI-MiniMaxH3Mod (MIT).
 - **[Kijai](https://github.com/kijai/ComfyUI-KJNodes)**: Geiru Prompt's window display follows the idea of his Context Windows Visualizer.
-- **[NikoDemon80](https://github.com/NikoDemon80/ComfyUI-H3-Motion-Context)**: Geiru Prompt's Context Motion mode works with the Save / Load Latent nodes of his H3 Motion Context, and with Geiru's copies of them.
+- **[NikoDemon80](https://github.com/NikoDemon80/ComfyUI-H3-Motion-Context)**: Geiru Prompt's Motion Context mode works with the Save / Load Latent nodes of his H3 Motion Context, and with Geiru's copies of them.
 - See also **[Trent](https://github.com/TrentHunter82/TrentNodes)**'s Window Prompts, a separate take on per-window prompts.
 
 **Geiru Audio Splitter**

@@ -1,6 +1,6 @@
 """Geiru prompt nodes: store and recall prompts and media across a chain or a set of windows.
 
-    Geiru Prompt               one editor holding a prompt per window (Context Windows) or per clip (Context Motion)
+    Geiru Prompt               one editor holding a prompt per window (Context Windows) or per clip (Motion Context)
     Geiru Media Loader         keeps links to the reference files each clip or window uses (files stay in input/)
     Geiru Reference To Video   stock MiniMax H3 Reference To Video, fed by the two nodes above; in Context Windows
                                mode it makes one conditioning per window, for split_conds_to_windows
@@ -121,19 +121,19 @@ class GeiruPrompt:
 
     RETURN_TYPES = ("STRING",)
     RETURN_NAMES = ("prompt",)
-    OUTPUT_TOOLTIPS = ("Context Motion: the prompt of the clip the chain is on, as plain text (works with any text "
+    OUTPUT_TOOLTIPS = ("Motion Context: the prompt of the clip the chain is on, as plain text (works with any text "
                        "input). Context Windows: the first window's prompt; Geiru Reference To Video reads the rest "
                        "from this node.",)
     FUNCTION = "run"
     CATEGORY = CATEGORY
     DESCRIPTION = ("One editor that keeps a prompt for every window (Context Windows) or every clip of a chain "
-                   "(Context Motion). The editor is a copy of ethanfel's H3 Prompt IDE.")
+                   "(Motion Context). The editor is a copy of ethanfel's H3 Prompt IDE.")
 
     def run(self, prompt, chain_state="{}", references=None):
         state = _json(chain_state, {})
         if state.get("mode") == "motion":
             text, chain = motion_prompt(state, prompt)
-            print("[Geiru Prompt] Context Motion: clip %d" % chain)
+            print("[Geiru Prompt] Motion Context: clip %d" % chain)
             return (text,)
         count = int((state.get("run") or {}).get("count") or 1)
         prompts = window_prompts(state, max(1, count), prompt)
@@ -235,7 +235,7 @@ class GeiruMediaLoader:
             })
         first = out[0]
         print("[Geiru Media Loader] %s: %d set(s); first has %d picture(s), %d video(s), %d audio"
-              % ("Context Motion clip %d" % indexes[0] if mode == "motion" else "Context Windows",
+              % ("Motion Context clip %d" % indexes[0] if mode == "motion" else "Context Windows",
                  len(out), len(first["pictures"]), len(first["videos"]), len(first["audios"])))
         return ({"mode": mode, "sets": out},)
 

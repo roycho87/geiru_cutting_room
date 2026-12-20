@@ -18,7 +18,7 @@ import {
     promptRetentionReplacementQuery,
     promptTokenReplacementQuery,
 } from "./geiru_prompt_completion_core.mjs?v=g1";
-import {installGeiruLayer} from "./geiru_prompt_layer.mjs?v=g7";
+import {installGeiruLayer} from "./geiru_prompt_layer.mjs?v=g8";
 import {repairLegacyWidgetWidth} from "./geiru_legacy_widget_width.mjs?v=g1";
 import {
     H3_PROMPT_IDE_SETTING_DEFINITIONS,

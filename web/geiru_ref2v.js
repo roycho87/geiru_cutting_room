@@ -57,7 +57,7 @@ function describeRef2v(node) {
   if (!p) return ["PROMPT", "No Geiru Prompt node wired in: the prompt text is used as it is, like the stock node."];
   if (p.mode() === "motion") {
     const c = p.chain();
-    return ["FROM GEIRU PROMPT", `Context Motion · one prompt${c != null ? `, clip ${c}` : ""}, encoded like the stock node`];
+    return ["FROM GEIRU PROMPT", `Motion Context · one prompt${c != null ? `, clip ${c}` : ""}, encoded like the stock node`];
   }
   const n = p.windowCount();
   return ["FROM GEIRU PROMPT", n > 1

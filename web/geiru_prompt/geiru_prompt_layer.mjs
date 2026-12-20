@@ -2,7 +2,7 @@
 //   - Context Windows mode: one prompt per window, with a window display in the style of Kijai's
 //     Context Windows Visualizer (KJNodes). Settings are read live from the Hybrid Windows / context windows node
 //     and the Reference To Video node in the workflow.
-//   - Context Motion mode: one prompt per clip of a chain, a clip strip to look through them, and a button that
+//   - Motion Context mode: one prompt per clip of a chain, a clip strip to look through them, and a button that
 //     sets Load / Save Latent to a clip (the Shot Counter follows when it is on "follow motion context").
 // The editor only ever shows one prompt: the one for the clip or window being viewed.
 
@@ -354,10 +354,10 @@ export function installGeiruLayer(ctx) {
     const panel = el("div", "gpx-panel");
     const modeRow = el("div", "gpx-row");
     const modeSelect = el("select");
-    for (const [value, label] of [["windows", "Context Windows"], ["motion", "Context Motion"]]) {
+    for (const [value, label] of [["windows", "Context Windows"], ["motion", "Motion Context"]]) {
         const o = el("option", "", label); o.value = value; modeSelect.append(o);
     }
-    modeSelect.title = "Context Windows: one prompt per window of one long render. Context Motion: one prompt per clip of a chain.";
+    modeSelect.title = "Context Windows: one prompt per window of one long render. Motion Context: one prompt per clip of a chain.";
     modeSelect.addEventListener("change", () => setMode(modeSelect.value));
     const status = el("span", "gpx-status");
     const setHost = el("span", "gpx-row");
