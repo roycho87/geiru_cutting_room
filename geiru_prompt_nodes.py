@@ -268,6 +268,8 @@ class GeiruMediaLoader:
             indexes = [max(1, int(run.get("chain") or 1))]
         else:
             indexes = list(range(1, max(1, int(run.get("count") or 1)) + 1))
+        if run.get("splitter") is False:
+            audio = None        # the Audio Splitter is bypassed (its switch or the node): its audio is left out
         out = load_sets(state, mode, indexes, audio)
         first = out[0]
         print("[Geiru Media Loader] %s: %d set(s); first has %d picture(s), %d video(s), %d audio"

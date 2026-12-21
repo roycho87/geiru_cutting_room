@@ -79,7 +79,7 @@ Holds the reference files for each clip or window: up to 9 pictures, 3 videos an
 - **References carry forward.** A new clip starts with the files of the clip before it. Each file shows where it came from.
 - **Other references in this chain:** files other clips used that the current one doesn't. Click one to bring it in.
 - A file that was moved or deleted is marked "file missing".
-- `audio splitter` (optional): this clip's audio from Geiru Audio Splitter. It becomes the first audio reference.
+- `audio splitter` (optional): this clip's audio from Geiru Audio Splitter. It becomes the first audio reference. When the Audio Splitter is bypassed (its bypass switch, or the node itself), its audio is left out.
 - **Trim (✂):** every video and audio card has a ✂ button that opens a trim popup. Drag the two handles (or type start and end, or press `[` and `]` at the playhead) to keep only part of the file. Space plays the kept part, the mouse wheel zooms, and audio shows a waveform. The card then shows the kept part, and the popup warns when it is under 2 or over 15 seconds, the reference lengths MiniMax H3 was trained on. A trim belongs to the clip or window you're looking at and carries forward with the file; a trimmed video's own sound is trimmed with it.
 
 ## Geiru Reference To Video

@@ -201,15 +201,25 @@ function mount(node) {
     if (!Array.isArray(M[mode].sets[key])) M[mode].sets[key] = setFor(mode, index).map((i) => ({ ...i }));
     return M[mode].sets[key];
   }
-  function splitterLinked() {
-    const inp = node.inputs?.find((i) => i.name === "audio");
-    return inp?.link != null;
-  }
-  function splitterTitle() {
+  // the node wired into the audio splitter input, or null
+  function splitterSource() {
     const g = node.graph || app.graph;
     const inp = node.inputs?.find((i) => i.name === "audio");
-    const link = inp?.link != null ? g?.links?.[inp.link] : null;
-    const src = link ? g.getNodeById?.(link.origin_id) : null;
+    const link = inp?.link != null ? g?.links?.[inp.link] ?? g?.links?.get?.(inp.link) : null;
+    return link ? g.getNodeById?.(link.origin_id) ?? null : null;
+  }
+  // wired and on: an Audio Splitter with its bypass switch ticked, or a bypassed or muted node, adds nothing
+  function splitterLinked() {
+    const inp = node.inputs?.find((i) => i.name === "audio");
+    if (inp?.link == null) return false;
+    const src = splitterSource();
+    if (!src) return true;
+    if (src.mode === 2 || src.mode === 4) return false;
+    if (src.widgets?.find((w) => w.name === "bypass")?.value === true) return false;
+    return true;
+  }
+  function splitterTitle() {
+    const src = splitterSource();
     return src?.title || typeOf(src) || "wired audio";
   }
 
@@ -508,7 +518,7 @@ function mount(node) {
   if (stateWidget) {
     stateWidget.serializeValue = () => {
       const f = follow();
-      const run = { mode: f.mode };
+      const run = { mode: f.mode, splitter: splitterLinked() };
       if (f.mode === "motion") run.chain = f.chain ?? f.view; else run.count = f.count;
       return JSON.stringify({ ...M, run });
     };
