@@ -2355,7 +2355,7 @@
    ],
    "size": [
     511,
-    196
+    248
    ],
    "flags": {},
    "order": 27,
@@ -2440,6 +2440,26 @@
      "shape": 7,
      "type": "MODEL",
      "link": 88
+    },
+    {
+     "localized_name": "front_late_lock",
+     "name": "front_late_lock",
+     "shape": 7,
+     "type": "INT",
+     "widget": {
+      "name": "front_late_lock"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "back_late_lock",
+     "name": "back_late_lock",
+     "shape": 7,
+     "type": "INT",
+     "widget": {
+      "name": "back_late_lock"
+     },
+     "link": null
     }
    ],
    "outputs": [
@@ -2465,13 +2485,17 @@
     true,
     "keystone front",
     1,
-    "h3_context"
+    "h3_context",
+    0,
+    4
    ],
    "widgets_values_named": {
     "enabled": "True",
     "placement": "keystone front",
     "source_clip": "1",
-    "latent_folder": "h3_context"
+    "latent_folder": "h3_context",
+    "front_late_lock": "0",
+    "back_late_lock": "4"
    },
    "color": "#c2407a",
    "bgcolor": "#6e2347"
@@ -2594,7 +2618,7 @@
    "type": "GeiruKeystoneAttention",
    "pos": [
     2104,
-    -380
+    -320
    ],
    "size": [
     511,
@@ -3686,7 +3710,7 @@
     2080,
     -700,
     560,
-    560
+    620
    ],
    "color": "#a1309b",
    "flags": {}
