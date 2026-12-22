@@ -2708,11 +2708,11 @@ class MaskMode {
         onclick: (e) => { e.preventDefault(); e.stopPropagation(); put(get() + d * step); } }, text);
       return { el: el("span", { class: "gve-mklbl", title }, label, input, val, pm("−", -1), pm("+", 1)), input, val, unit, digits };
     };
-    this.growS = slider("grow", "Widen the mask so edges and shadows are replaced too", 0, 64, 4,
+    this.growS = slider("grow", "Widen the mask so edges and shadows are replaced too", 0, 300, 4,
       () => this.grow, (v) => { this.grow = v; this.refresh(); });
     this.featherS = slider("feather", "Soft edge: the regenerated area fades into the kept footage over this width, " +
       "so there's no hard seam. It's rounded up to whole 16-pixel latent cells at the sampling size, so any " +
-      "feather is at least one cell. The inside stays fully regenerated.", 0, 64, 4,
+      "feather is at least one cell. The inside stays fully regenerated.", 0, 150, 4,
       () => this.feather, (v) => { this.feather = v; });
     this.contextS = slider("context", "How much of the surroundings the crop keeps around the mask. More matches the " +
       "lighting and colour better; less gives the masked area more detail.", 1.25, 3, 0.25,
