@@ -3148,7 +3148,7 @@
    "order": 14,
    "mode": 0,
    "properties": {
-    "cnr_id": "geiru-context-suite",
+    "cnr_id": "geiru-audio-splitter",
     "ver": "unknown",
     "ue_properties": {
      "version": "8.0.2",
