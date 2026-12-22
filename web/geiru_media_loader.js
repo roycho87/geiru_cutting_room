@@ -142,7 +142,8 @@ function mount(node) {
       if ((inp?.widget?.name ?? inp?.name) === STATE && inp.widget && inp.link == null) node.removeInput(i);
     }
     // the audio input takes the clip audio from Geiru Audio Splitter, so it says so
-    for (const inp of node.inputs ?? []) if (inp.name === "audio" && inp.label !== "audio splitter") inp.label = "audio splitter";
+    for (const inp of node.inputs ?? []) if (inp.name === "audio" && inp.label !== "audio splitter (optional)") inp.label = "audio splitter (optional)";
+    for (const inp of node.inputs ?? []) if (inp.name === "video" && inp.label !== "video splitter (optional)") inp.label = "video splitter (optional)";
   }
   dropHiddenSockets();
 
@@ -160,6 +161,7 @@ function mount(node) {
         for (const [k, v] of Object.entries(sets)) if (Array.isArray(v)) M[mode].sets[k] = v.filter((i) => i && i.file && i.kind);
       }
     }
+    if (p?.vmute) M.vmute = true;       // the video splitter's clip is muted
   }
   function writeState() {
     if (stateWidget) stateWidget.value = JSON.stringify(M);
@@ -218,6 +220,28 @@ function mount(node) {
     if (src.widgets?.find((w) => w.name === "bypass")?.value === true) return false;
     return true;
   }
+  // the same for the video splitter input: this shot's clip from Geiru Video Splitter is <Video 1>
+  function vSource() {
+    const g = node.graph || app.graph;
+    const inp = node.inputs?.find((i) => i.name === "video");
+    const link = inp?.link != null ? g?.links?.[inp.link] ?? g?.links?.get?.(inp.link) : null;
+    return link ? g.getNodeById?.(link.origin_id) ?? null : null;
+  }
+  function vLinked() {
+    const inp = node.inputs?.find((i) => i.name === "video");
+    if (inp?.link == null) return false;
+    const src = vSource();
+    if (!src) return true;
+    if (src.mode === 2 || src.mode === 4) return false;
+    if (src.widgets?.find((w) => w.name === "bypass")?.value === true) return false;
+    return true;
+  }
+  function vSound() {                 // does the wired clip bring sound? (a Geiru Video Splitter says so; anything else: assume yes)
+    if (M.vmute) return false;
+    try { const s = JSON.parse(vSource()?.widgets?.find((w) => w.name === "edit_state")?.value || "null"); if (s && s.file) return !!s.has_audio; } catch { }
+    return true;
+  }
+  const vTitle = () => { const src = vSource(); return src?.title || typeOf(src) || "wired video"; };
   function splitterTitle() {
     const src = splitterSource();
     return src?.title || typeOf(src) || "wired audio";
@@ -229,8 +253,13 @@ function mount(node) {
     const out = [];
     let pic = 0, vid = 0, aud = 0;
     for (const it of items.filter((i) => i.kind === "picture").slice(0, LIMITS.picture)) out.push({ item: it, kind: "picture", ordinal: ++pic });
-    for (const it of items.filter((i) => i.kind === "video").slice(0, LIMITS.video)) {
-      if (it.has_audio) out.push({ item: it, kind: "audio", ordinal: ++aud, soundtrack: true });
+    const vs = vLinked();
+    if (vs) {
+      if (vSound()) out.push({ item: null, kind: "audio", ordinal: ++aud, soundtrack: true, vsplitter: true });
+      out.push({ item: null, kind: "video", ordinal: ++vid, vsplitter: true });
+    }
+    for (const it of items.filter((i) => i.kind === "video").slice(0, LIMITS.video - (vs ? 1 : 0))) {
+      if (it.has_audio && !it.muted) out.push({ item: it, kind: "audio", ordinal: ++aud, soundtrack: true });
       out.push({ item: it, kind: "video", ordinal: ++vid });
     }
     if (splitterLinked()) out.push({ item: null, kind: "audio", ordinal: ++aud, splitter: true });
@@ -244,7 +273,7 @@ function mount(node) {
     return tagged(mode, index).map((t) => ({
       kind: t.kind, ordinal: t.ordinal, token: tokenOf(t),
       preview: t.kind === "picture" ? viewUrl(t.item.file) : null,
-      source: { title: t.splitter ? splitterTitle() : t.soundtrack ? `${t.item.name} (soundtrack)` : t.item.name },
+      source: { title: t.vsplitter ? (t.soundtrack ? `${vTitle()} (soundtrack)` : vTitle()) : t.splitter ? splitterTitle() : t.soundtrack ? `${t.item.name} (soundtrack)` : t.item.name },
     }));
   }
 
@@ -282,7 +311,7 @@ function mount(node) {
       const kind = kindOf(file.name);
       if (!kind || (onlyKind && kind !== onlyKind)) { message = `${file.name}: not a ${onlyKind || "picture, video or audio"} file.`; continue; }
       const have = setFor(mode, index).filter((i) => i.kind === kind).length;
-      const limit = LIMITS[kind] - (kind === "audio" && splitterLinked() ? 1 : 0);
+      const limit = LIMITS[kind] - (kind === "audio" && splitterLinked() ? 1 : 0) - (kind === "video" && vLinked() ? 1 : 0);
       if (have >= limit) { message = `MiniMax H3 takes ${limit} ${kind}${limit === 1 ? "" : "s"} here; ${file.name} was not added.`; continue; }
       try {
         const path = await upload(file);
@@ -310,6 +339,18 @@ function mount(node) {
         render(true);
       },
     });
+  }
+  // Mute a video reference: it goes in without its sound, so it gets no <Audio> tag. Like the trim, it belongs to the
+  // clip or window being viewed and carries forward.
+  function muteItem(item) {
+    const { mode, index } = target();
+    const shown = setFor(mode, index).filter((x) => x.kind === item.kind);
+    const at = shown.indexOf(item);
+    const own = ownSet(mode, index).filter((x) => x.kind === item.kind)[at];
+    if (!own || own.file !== item.file) return;
+    if (own.muted) delete own.muted; else own.muted = true;
+    writeState();
+    render(true);
   }
   function removeItem(item) {
     const { mode, index } = target();
@@ -350,7 +391,7 @@ function mount(node) {
   let sig = "";
   function signature() {
     const f = follow();
-    return JSON.stringify([f, splitterLinked(), stateWidget?.value?.length, message, Object.keys(info).length]);
+    return JSON.stringify([f, splitterLinked(), vLinked(), vSound(), stateWidget?.value?.length, message, Object.keys(info).length]);
   }
   function render(recheck = false) {
     const f = follow();
@@ -416,13 +457,21 @@ function mount(node) {
         return w;
       }
       w.classList.add("on");
+      if (extra && extra.vsplitter) {
+        const snd = vSound();
+        w.append(el("span", "nm", `Video ${extra.ordinal}${snd ? " + its sound" : M.vmute ? " · muted" : ""} · this shot's clip`), el("span", "gml-src carry", `from ${vTitle()}`));
+        const mu = el("span", "gml-trim", M.vmute ? "🔇" : "🔊"); mu.title = M.vmute ? "Muted: the clip goes in without its sound. Click to bring the sound back." : "Mute: send the clip without its sound (it then gets no Audio tag)";
+        mu.addEventListener("click", () => { if (M.vmute) delete M.vmute; else M.vmute = true; writeState(); render(true); });
+        w.append(mu);
+        return w;
+      }
       if (extra) { w.append(el("span", "nm", `Audio ${extra.ordinal} · this clip's audio`), el("span", "gml-src carry", `from ${splitterTitle()}`)); return w; }
       const missing = info[it.file]?.exists === false;
       if (missing) w.classList.add("missing");
       if (!missing && kind === "video") { const v = el("video"); v.src = viewUrl(it.file); v.muted = true; v.preload = "metadata"; w.append(v); }
       const t = tagOf(it, kind);
       const label = kind === "video"
-        ? `Video ${t?.ordinal ?? index}${it.has_audio ? " + its sound" : ""} · ${it.name}`
+        ? `Video ${t?.ordinal ?? index}${it.has_audio ? (it.muted ? " · muted" : " + its sound") : ""} · ${it.name}`
         : `Audio ${t?.ordinal ?? index} · ${it.name}`;
       const nm = el("span", "nm", label); nm.title = it.name;
       w.append(nm);
@@ -433,15 +482,26 @@ function mount(node) {
         const tr = el("span", "gml-trim", "✂"); tr.title = `Trim this ${kind} for ${word(f.mode)} ${f.view}`;
         tr.addEventListener("click", () => trimItem(it));
         w.append(tr);
+        if (kind === "video" && it.has_audio) {
+          const mu = el("span", "gml-trim", it.muted ? "🔇" : "🔊");
+          mu.title = it.muted ? `Muted for ${word(f.mode)} ${f.view}: the video goes in without its sound. Click to bring the sound back.`
+            : `Mute this video for ${word(f.mode)} ${f.view}: send it without its sound (it then gets no Audio tag)`;
+          mu.addEventListener("click", () => muteItem(it));
+          w.append(mu);
+        }
       }
       const x = el("span", "gml-x", "✕"); x.addEventListener("click", () => removeItem(it));
       w.append(x);
       return w;
     };
     const vids = items.filter((i) => i.kind === "video");
-    const vl = el("div", "gml-lab"); vl.append(el("span", "", "VIDEOS"), el("span", "", `${vids.length}/${LIMITS.video}`));
+    const vsOn = vLinked();
+    const vl = el("div", "gml-lab"); vl.append(el("span", "", "VIDEOS"), el("span", "", `${vids.length + (vsOn ? 1 : 0)}/${LIMITS.video}`));
     right.append(vl);
-    for (let i = 0; i < Math.min(LIMITS.video, Math.max(2, vids.length + 1)); i++) right.append(wide("video", vids[i], i + 1));
+    let vn = 0;
+    if (vsOn) right.append(wide("video", null, ++vn, tags.find((t) => t.vsplitter && t.kind === "video")));
+    const vidRows = Math.min(LIMITS.video - (vsOn ? 1 : 0), Math.max(vsOn ? 1 : 2, vids.length + 1));
+    for (let i = 0; i < vidRows; i++) right.append(wide("video", vids[i], ++vn));
     const auds = items.filter((i) => i.kind === "audio");
     const split = splitterLinked();
     const al = el("div", "gml-lab"); al.append(el("span", "", "AUDIO"), el("span", "", `${auds.length + (split ? 1 : 0)}/${LIMITS.audio}`));
@@ -482,7 +542,7 @@ function mount(node) {
         th.title = `${it.name}: send to ${word(f.mode)} ${tIndex}`;
         th.addEventListener("click", () => {
           const set = ownSet(f.mode, tIndex);
-          const limit = LIMITS[it.kind] - (it.kind === "audio" && splitterLinked() ? 1 : 0);
+          const limit = LIMITS[it.kind] - (it.kind === "audio" && splitterLinked() ? 1 : 0) - (it.kind === "video" && vLinked() ? 1 : 0);
           if (set.filter((x) => x.kind === it.kind).length >= limit) { message = `No free ${it.kind} slot in ${word(f.mode)} ${tIndex}.`; render(); return; }
           set.push({ ...it, from: tIndex });
           message = "";
@@ -518,7 +578,7 @@ function mount(node) {
   if (stateWidget) {
     stateWidget.serializeValue = () => {
       const f = follow();
-      const run = { mode: f.mode, splitter: splitterLinked() };
+      const run = { mode: f.mode, splitter: splitterLinked(), vsplitter: vLinked(), vmute: !!M.vmute };
       if (f.mode === "motion") run.chain = f.chain ?? f.view; else run.count = f.count;
       return JSON.stringify({ ...M, run });
     };
@@ -530,7 +590,22 @@ function mount(node) {
     writeState();
     render();
   }
-  node._geiruMedia = { recordsFor, removeSet, state: () => M };
+  // Geiru Prompt's Save / Load / Reset: all links of a mode, put back from a file, or cut back to the first clip
+  function setsOf(mode) { return JSON.parse(JSON.stringify(M[mode]?.sets ?? {})); }
+  function replaceSets(all) {
+    for (const mode of ["motion", "windows"]) {
+      const next = {};
+      for (const [k, v] of Object.entries(all?.[mode] ?? {})) if (Array.isArray(v)) next[k] = v.filter((i) => i && i.file && i.kind);
+      M[mode].sets = next;
+    }
+    writeState(); render();
+  }
+  function keepFirst(mode) {
+    const first = setFor(mode, 1);                  // what clip 1 shows now stays with clip 1
+    M[mode].sets = first.length ? { "1": JSON.parse(JSON.stringify(first)) } : {};
+    writeState(); render();
+  }
+  node._geiruMedia = { recordsFor, removeSet, setsOf, replaceSets, keepFirst, state: () => M };
 
   const configured = node.onConfigure;
   node.onConfigure = function () {

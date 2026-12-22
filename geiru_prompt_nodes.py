@@ -243,8 +243,11 @@ class GeiruMediaLoader:
                                            "tooltip": "Links to the files each clip or window uses. Written by the panel."}),
             },
             "optional": {
-                "audio": ("AUDIO", {"tooltip": "Shown as 'audio splitter'. Optional. This clip's audio from Geiru Audio Splitter. It becomes the "
+                "audio": ("AUDIO", {"tooltip": "Shown as 'audio splitter (optional)'. Optional. This clip's audio from Geiru Audio Splitter. It becomes the "
                                                "first standalone <Audio> reference of every clip."}),
+                "video": ("VIDEO", {"tooltip": "Shown as 'video splitter (optional)'. Optional. This shot's clip from Geiru Video Splitter (its video "
+                                               "or masked_video output). It becomes <Video 1> of every clip, with its sound, unless "
+                                               "that is muted on its card."}),
             },
         }
 
@@ -260,7 +263,7 @@ class GeiruMediaLoader:
     def IS_CHANGED(cls, media_state="{}", **kwargs):
         return media_state
 
-    def load(self, media_state="{}", audio=None):
+    def load(self, media_state="{}", audio=None, video=None):
         state = _json(media_state, {})
         run = state.get("run") or {}
         mode = run.get("mode") if run.get("mode") in MODES else "windows"
@@ -270,17 +273,25 @@ class GeiruMediaLoader:
             indexes = list(range(1, max(1, int(run.get("count") or 1)) + 1))
         if run.get("splitter") is False:
             audio = None        # the Audio Splitter is bypassed (its switch or the node): its audio is left out
-        out = load_sets(state, mode, indexes, audio)
+        wired_video = None
+        if video is not None and run.get("vsplitter") is not False:      # the Video Splitter's clip: frames and its sound
+            try:
+                parts = video.get_components()
+                snd = getattr(parts, "audio", None)
+                wired_video = {"frames": parts.images, "audio": None if run.get("vmute") else snd}
+            except Exception as exc:
+                raise RuntimeError("Geiru Media Loader: the video splitter input could not be read (%s)." % exc) from exc
+        out = load_sets(state, mode, indexes, audio, wired_video)
         first = out[0]
         print("[Geiru Media Loader] %s: %d set(s); first has %d picture(s), %d video(s), %d audio"
               % ("Motion Context clip %d" % indexes[0] if mode == "motion" else "Context Windows",
                  len(out), len(first["pictures"]), len(first["videos"]), len(first["audios"])))
         # state and audio ride along so Geiru Reference To Video can load another clip's or window's set when the
         # real clip index or window count of the run differs from what the browser knew
-        return ({"mode": mode, "sets": out, "state": state, "audio": audio},)
+        return ({"mode": mode, "sets": out, "state": state, "audio": audio, "video": wired_video},)
 
 
-def load_sets(state, mode, indexes, audio=None):
+def load_sets(state, mode, indexes, audio=None, video=None):
     """The decoded reference set of each clip or window in `indexes`."""
     sets_src = (((state or {}).get(mode) or {}).get("sets")) or {}
     cache = {}
@@ -326,11 +337,17 @@ def load_sets(state, mode, indexes, audio=None):
         aud = [decode("audio", i, what) for i in audios]
         if audio is not None:
             aud = ([audio] + aud)[:AUDIOS]
+        if video is not None:                       # the Video Splitter's clip is <Video 1>; a file takes the slots after it
+            videos = videos[:VIDEOS - 1]
+        vid = [decode("video", i, what) for i in videos]
+        vid_aud = [None if i.get("muted") else decode("soundtrack", i, what) for i in videos]      # a muted video goes in without its sound
+        if video is not None:
+            vid, vid_aud = [video["frames"]] + vid, [video.get("audio")] + vid_aud
         out.append({
             "index": index,
             "pictures": [decode("picture", i, what) for i in pictures],
-            "videos": [decode("video", i, what) for i in videos],
-            "video_audios": [decode("soundtrack", i, what) for i in videos],
+            "videos": vid,
+            "video_audios": vid_aud,
             "audios": aud,
             "items": items,
         })
@@ -348,7 +365,7 @@ def sets_for(references, mode, indexes):
         return have or [None]
     by_index = {s.get("index"): s for s in have} if references.get("mode") == mode else {}
     missing = [i for i in indexes if i not in by_index]
-    for built in load_sets(references.get("state"), mode, missing, references.get("audio")):
+    for built in load_sets(references.get("state"), mode, missing, references.get("audio"), references.get("video")):
         by_index[built["index"]] = built
     return [by_index[i] for i in indexes]
 
@@ -412,6 +429,84 @@ def _inputs_key(node):
     return json.dumps((node or {}).get("inputs"), sort_keys=True, default=str)
 
 
+# ---------------------------------------------------------------- the splitters' latents (Geiru Video / Audio Splitter)
+
+GENERATE = "sampled sound"
+SOUND_SOURCES = [GENERATE, "audio splitter", "video splitter"]
+
+
+def _core_node(name, **kw):
+    """Run one of ComfyUI's own nodes (old or new style) and return its outputs."""
+    import nodes
+    cls = nodes.NODE_CLASS_MAPPINGS.get(name)
+    if cls is None:
+        raise RuntimeError("Geiru Reference To Video: ComfyUI's %s node wasn't found." % name)
+    fn = getattr(cls, "FUNCTION", None)
+    res = getattr(cls(), fn)(**kw) if fn else cls.execute(**kw)
+    if isinstance(res, dict):
+        res = res.get("result", res)
+    return getattr(res, "result", None) or getattr(res, "args", None) or res
+
+
+def _split_av(latent):
+    """(video part, audio part or None) of a latent."""
+    try:
+        v, a = _core_node("LTXVSeparateAVLatent", av_latent=latent)[:2]
+        return v, a
+    except RuntimeError:
+        raise
+    except Exception:
+        return latent, None             # a plain video latent: nothing to take apart
+
+
+def _join_av(video, audio):
+    return _core_node("LTXVConcatAVLatent", video_latent=video, audio_latent=audio)[0]
+
+
+def _latent_size(av_latent):
+    """(width, height, frames) of the video in a latent: 16 px per cell, and H3's 5 latent frames per 17 frames."""
+    try:
+        s = _split_av(av_latent)[0]["samples"]
+        t, h, w = int(s.shape[-3]), int(s.shape[-2]), int(s.shape[-1])
+        return w * 16, h * 16, max(5, (t - 2) // 5 * 17 + 5)
+    except Exception:
+        return None
+
+
+def splitter_latent(base, av_latent, audio_latent, sound_source=GENERATE):
+    """This node's latent with the splitters' picture and sound in it. Returns (latent, a few words for the info line).
+    The video splitter's picture is used whenever it is connected. The sound follows sound_source; a source that is
+    not connected (or bypassed, so it sends nothing) falls back to sampled sound."""
+    import torch
+    if av_latent is None and audio_latent is None:
+        return base, ""
+    want = sound_source if sound_source in SOUND_SOURCES else GENERATE      # an older "new sound" / "generate sound" too
+    if (want == "audio splitter" and audio_latent is None) or (want == "video splitter" and av_latent is None):
+        want = GENERATE
+    where = "the video splitter" if av_latent is not None else "this node"
+    if want == "audio splitter":
+        video, old = _split_av(av_latent if av_latent is not None else base)
+        try:
+            a, b = old["samples"].shape[-1], audio_latent["samples"].shape[-1]
+            if a != b:
+                print("[Geiru Reference To Video] note: the picture's sound is %d steps long and the audio splitter's clip "
+                      "is %d. Check that both splitters use the same clip length." % (a, b))
+        except Exception:
+            pass
+        return _join_av(video, audio_latent), " · picture from %s, sound from the audio splitter" % where
+    if want == "video splitter":
+        return av_latent, " · picture and sound from the video splitter"
+    if av_latent is None:                           # sampled sound, and no video splitter: this node's own latent
+        return base, " · sampled sound (the audio splitter is connected but not picked as the sound source)"
+    video, own = _split_av(av_latent)               # the video splitter's picture, this node's empty sound
+    sound = _split_av(base)[1] if base is not None else None
+    if sound is None and own is not None:
+        s = own["samples"]
+        sound = {"samples": torch.zeros_like(s), "noise_mask": torch.ones_like(s)}
+    out = _join_av(video, sound) if sound is not None else av_latent
+    return out, " · picture from the video splitter, sampled sound"
+
+
 class GeiruReferenceToVideo:
     # Geiru Save Latent (Geiru Context Suite) reads this to save a clip's conditioning without a wire:
     # {node id: (that node's inputs as JSON, conditioning)}
@@ -438,6 +533,17 @@ class GeiruReferenceToVideo:
                 "vae": ("VAE", {"tooltip": "Video VAE. Without it reference pictures and videos only condition the text encoder."}),
                 "audio_vae": ("VAE", {"tooltip": "Audio VAE. Without it reference audio only conditions the text encoder."}),
                 "references": (REFS, {"tooltip": "From Geiru Media Loader."}),
+                "av_latent": ("LATENT", {"tooltip": "Shown as 'video splitter (optional)'. Optional. The Geiru Video Splitter's av_latent output. "
+                                                    "Its picture goes into this node's LATENT output, and this node takes its width, "
+                                                    "height and length from it. Not connected, or the splitter bypassed: nothing changes."}),
+                "audio_latent": ("LATENT", {"tooltip": "Shown as 'audio splitter (optional)'. Optional. The Geiru Audio Splitter's audio_latent "
+                                                       "output. Its sound goes into this node's LATENT output. Not connected, or the "
+                                                       "splitter bypassed: nothing changes."}),
+                "sound_source": (SOUND_SOURCES, {"default": GENERATE,
+                    "tooltip": "Where the latent's sound comes from.\n"
+                               "sampled sound: MiniMax makes the sound fresh while it samples.\n"
+                               "audio splitter: this shot's clip from the Geiru Audio Splitter (only when it is connected).\n"
+                               "video splitter: the video's own sound (only when it is connected)."}),
             },
             "hidden": {"graph": "PROMPT", "unique_id": "UNIQUE_ID"},
         }
@@ -450,8 +556,19 @@ class GeiruReferenceToVideo:
                    "mode it makes one conditioning per window (turn on split_conds_to_windows on the windows node).")
 
     def run(self, clip, prompt, width, height, length, ref_image_size="match", vae=None, audio_vae=None,
-            references=None, graph=None, unique_id=None):
+            references=None, graph=None, unique_id=None, av_latent=None, audio_latent=None, sound_source=GENERATE):
         stock = _stock_ref2v()
+        if av_latent is not None:
+            # the video splitter's clip decides the size and length, so the prompt side and the latent always match
+            size = _latent_size(av_latent)
+            if size:
+                if (width, height, length) != size:
+                    print("[Geiru Reference To Video] video splitter connected: using its %dx%d, %d frames "
+                          "(this node's own %dx%d, %d are not used)" % (size + (width, height, length)))
+                width, height, length = size
+
+        def finish(latent):
+            return splitter_latent(latent, av_latent, audio_latent, sound_source)
         prompt_id, state = _prompt_node(graph, unique_id)
         # the numbers wired into Geiru Prompt count only while the wire is there
         wired = ((graph or {}).get(prompt_id) or {}).get("inputs") or {}
@@ -487,6 +604,8 @@ class GeiruReferenceToVideo:
             facts["prompts"] = [text]
             _remember(unique_id, graph, cond, facts)
             info = "1 prompt, 1 conditioning" + (", clip %d" % chain if chain else "")
+            latent, said = finish(latent)
+            info += said
             print("[Geiru Reference To Video] %s" % info)
             return {"ui": {"geiru_info": [info], "geiru_run": [_public(facts)]}, "result": (cond, latent)}
 
@@ -511,6 +630,8 @@ class GeiruReferenceToVideo:
         facts["prompts"] = prompts
         _remember(unique_id, graph, positive, facts)
         info = "%d windows: %d different conditioning(s), %d slot(s)" % (count, len(done), len(regions))
+        latent, said = finish(latent)
+        info += said
         print("[Geiru Reference To Video] %s" % info)
         return {"ui": {"geiru_info": [info], "geiru_run": [_public(facts)]}, "result": (positive, latent)}
 
@@ -570,6 +691,54 @@ try:
                 entry.update(media_io.probe(name))
             out[name] = entry
         return web.json_response({"files": out})
+
+    # ---- Geiru Prompt: prompt chains kept as plain .txt files in output/geiru_prompts/
+    def _chain_dir():
+        import folder_paths
+        d = os.path.join(folder_paths.get_output_directory(), "geiru_prompts")
+        os.makedirs(d, exist_ok=True)
+        return d
+
+    def _chain_name(name):
+        import re
+        n = re.sub(r"[^\w \-.]+", "_", str(name or "").strip(), flags=re.UNICODE).strip(" .")
+        if n.lower().endswith(".txt"):
+            n = n[:-4].strip(" .")
+        return n[:80]
+
+    @PromptServer.instance.routes.get("/geiru_prompt/chains")
+    async def _geiru_chain_list(request):
+        d = _chain_dir()
+        files = [f for f in os.listdir(d) if f.lower().endswith(".txt") and os.path.isfile(os.path.join(d, f))]
+        files.sort(key=lambda f: os.path.getmtime(os.path.join(d, f)), reverse=True)
+        return web.json_response({"files": [f[:-4] for f in files], "folder": d})
+
+    @PromptServer.instance.routes.post("/geiru_prompt/chain_save")
+    async def _geiru_chain_save(request):
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response({"error": "bad request"}, status=400)
+        name = _chain_name(body.get("name"))
+        if not name:
+            return web.json_response({"error": "Give the file a name."}, status=400)
+        path = os.path.join(_chain_dir(), name + ".txt")
+        if os.path.isfile(path) and not body.get("overwrite"):
+            return web.json_response({"exists": True, "name": name})
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+            f.write(str(body.get("text") or ""))
+        os.replace(tmp, path)
+        return web.json_response({"ok": True, "name": name, "path": path})
+
+    @PromptServer.instance.routes.get("/geiru_prompt/chain_load")
+    async def _geiru_chain_load(request):
+        name = _chain_name(request.query.get("name"))
+        path = os.path.join(_chain_dir(), name + ".txt")
+        if not name or not os.path.isfile(path):
+            return web.json_response({"error": "That file is not in output/geiru_prompts."}, status=404)
+        with open(path, "r", encoding="utf-8-sig") as f:
+            return web.json_response({"name": name, "text": f.read()})
 except Exception as _exc:  # outside ComfyUI
     print("[Geiru Media Loader] routes not registered: %s" % _exc)
 

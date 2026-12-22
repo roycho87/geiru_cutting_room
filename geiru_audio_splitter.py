@@ -590,26 +590,22 @@ class GeiruAudioSplitter:
     CATEGORY = "Geiru Audio Splitter"
     DESCRIPTION = ("Load or record one long audio file, edit it, split it into overlapping H3-length clips, and send out "
                    "the clip for the current shot: as plain audio (for a reference) and as an encoded audio latent whose "
-                   "unlocked stretches MiniMax re-makes. Use the node's buttons to split, edit, save and clear; "
+                   "unlocked stretches MiniMax re-makes (wire audio_latent into Geiru Reference To Video's audio splitter input). Use the node's buttons to split, edit, save and clear; "
                    "ComfyUI's Run only sends out the current shot's clip. With nothing wired to shot_number it uses the "
                    "Geiru Shot Counter in the workflow. Built-in ChatterBox voice changer (from TTS Audio Suite by diodiogod), Whisper (from TrentNodes by Trent) and Demucs.")
-    RETURN_TYPES = ("AUDIO", "LATENT", "INT", "STRING", "LATENT")
-    RETURN_NAMES = ("audio", "audio_latent", "frame_count", "text", "latent")
+    RETURN_TYPES = ("AUDIO", "LATENT", "INT", "STRING")
+    RETURN_NAMES = ("audio", "audio_latent", "frame_count", "text")
     OUTPUT_TOOLTIPS = (
         "What it is: this shot's audio clip (stereo). The last clip is padded with silence to the full length. Silence when Bypass is on.\n"
         "Connect to: anything that takes AUDIO, like Preview Audio, Save Audio, or the audio input of a video save node.",
         "What it is: this shot's clip as an audio latent, made with the audio VAE picked on the node. It is locked (kept) except the "
         "stretches you unlocked in the editor, which get re-made. Empty when Bypass is on.\n"
-        "Connect to: the audio_latent input of LTXVConcatAVLatent, if you join picture and sound yourself. "
-        "You don't need it when you use the latent input and latent output.",
+        "Connect to: Geiru Reference To Video's audio splitter input, which puts it into the latent on its way to the sampler "
+        "(or the audio_latent input of LTXVConcatAVLatent, if you join picture and sound yourself).",
         "What it is: the clip's length in frames (5 + 17n at 24 fps).\n"
         "Connect to: the length (frames) input of the node that makes the video latent, so picture and sound are the same length.",
         "What it is: the words spoken in this shot's clip, after you press Transcribe. Empty until then, and when Bypass is on.\n"
         "Connect to: a text input, like a prompt box or a find-and-replace text node, to put the spoken line into the prompt.",
-        "What it is: the latent from the latent input with its sound swapped for this shot's clip (locked the same way). "
-        "With Bypass on, the latent input passes straight through unchanged.\n"
-        "Connect to: the latent input of the sampler (SamplerCustomAdvanced's latent_image). "
-        "Feed the latent input from the node that makes the video latent (MiniMax H3 Reference To Video).",
     )
     FUNCTION = "run"
     OUTPUT_NODE = False
@@ -645,11 +641,8 @@ class GeiruAudioSplitter:
                 "shot_number": ("INT", {"forceInput": True,
                                         "tooltip": "Optional. Wire a number here to override the Geiru Shot Counter "
                                                    "the node finds by itself."}),
-                "latent": ("LATENT", {"tooltip": "Optional. The latent on its way to the sampler (for example from MiniMax H3 "
-                                                 "Reference To Video). The node puts this shot's masked audio into it "
-                                                 "and sends it out of the latent output."}),
-                "bypass": ("BOOLEAN", {"socketless": True, "default": False, "tooltip": "On: the node does nothing. The latent passes straight "
-                                                                    "through, audio is silence, text is empty."}),
+                "bypass": ("BOOLEAN", {"socketless": True, "default": False, "tooltip": "On: the node does nothing. No audio latent is sent out "
+                                                                    "(Geiru Reference To Video then leaves the sound alone), audio is silence, text is empty."}),
                 "clip_frames": ("INT", {"forceInput": True,
                                         "tooltip": "Optional. The clip length in frames, wired from the same number that sets your video "
                                                    "length, so the two always match. Snapped to an H3 length (5 + 17n). It replaces "
@@ -680,9 +673,9 @@ class GeiruAudioSplitter:
         if bypass:                                 # the bypass switch: safe values out, the latent untouched
             L = clip_frames(clip_seconds)
             silence = torch.zeros(1, 2, int(round(L / FPS * 44100)))
-            print(f"[{WHO}] bypassed: latent passed through, audio is silence, text is empty")
+            print(f"[{WHO}] bypassed: no audio latent, audio is silence, text is empty")
             return {"ui": {"geiru_shot": [int(shot_number or 1)]},
-                    "result": ({"waveform": silence, "sample_rate": 44100}, None, L, "", latent)}
+                    "result": ({"waveform": silence, "sample_rate": 44100}, None, L, "")}
         vc, edit = parse_vc(vc_state), parse_edit(edit_state)
         src = split_source(audio_file, vc, edit)
         w, sr = load_audio_cached(src)
@@ -710,16 +703,14 @@ class GeiruAudioSplitter:
             save_clip(os.path.join(d, f"audio_{shot:03d}"), part, sr)
         except Exception as ex:
             print(f"[{WHO}] couldn't write the clip to temp: {ex}")
-        a_lat, av_out, note = None, None, ""
-        if output_wired(prompt, unique_id, 1) or latent is not None:
+        a_lat, note = None, ""
+        if output_wired(prompt, unique_id, 1):
             if audio_vae == "none":
-                raise ValueError(f"{WHO}: a latent is connected, but no audio VAE is picked. "
+                raise ValueError(f"{WHO}: the audio_latent output is connected, but no audio VAE is picked. "
                                  "Pick the H3 audio VAE in the node's audio_vae box.")
             samples = encode_clip(audio_vae, lat_part, lat_sr, (lat_src, os.path.getmtime(lat_src), round(s, 4), round(e, 4)))
             mask, n = clip_mask(samples, s, e, unlock_ranges(lat_edit if lat_edit else edit))
             a_lat = {"samples": samples, "noise_mask": mask}
-            if latent is not None:
-                av_out = join_av(latent, a_lat)
             note = f", latent {tuple(samples.shape)} with {n} unlocked stretch(es)"
         print(f"[{WHO}] shot {shot} ({how}) -> clip {shot} of {len(clips)}: {s:.2f}-{e:.2f}s, {L} frames"
               + (f", {pad:.2f}s of silence at the end" if pad > 0.005 else "") + note)
@@ -728,7 +719,7 @@ class GeiruAudioSplitter:
         if not tr and output_wired(prompt, unique_id, 3):
             print(f"[{WHO}] the text output is connected, but this audio isn't transcribed at these settings. Press Transcribe on the node.")
         return {"ui": {"geiru_shot": [shot], "geiru_wired": [wired]},
-                "result": ({"waveform": part.unsqueeze(0), "sample_rate": sr}, a_lat, L, text, av_out)}
+                "result": ({"waveform": part.unsqueeze(0), "sample_rate": sr}, a_lat, L, text)}
 
 
 def _tool(name):

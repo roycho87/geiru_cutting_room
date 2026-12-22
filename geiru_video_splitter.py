@@ -1,0 +1,914 @@
+"""Geiru Video Splitter.
+
+Geiru Video Splitter: load one long video, trim / crop / turn / mirror / size it, mask part of it, split it into
+overlapping H3-length clips, and send out the clip for the current shot: as a video (clean), as a video with the masked
+area filled, and as an encoded audio-video latent with the mask on it (the masked area is re-made, the rest is kept).
+It does the job of Roy's Video Splitter workflow and the Masking Workstation part of his MiniMax workflow. The clip
+length uses the same MiniMax H3 math as the Audio Splitter: 5 + 17k frames at 24 fps. Always 24 fps.
+
+The masking (layers, Auto Mask with SAM 3.1, keyed shapes, brush, grow, feather, invert, the latent-cell mask and the
+paste-back) follows Adudeguyman's Fantastic H3 Prompt Builder (MIT): the functions marked "from video_edit.py" are his.
+Licenses: geiru_video_THIRD_PARTY_LICENSES.md.
+
+The splitters' latents go into Geiru Reference To Video (its video splitter / audio splitter inputs), which puts them
+into the latent on its way to the sampler.
+(Geiru Video Repair was taken out for now, Dec 22; its code is kept aside.)
+"""
+import asyncio
+import hashlib
+import json
+import math
+import os
+import threading
+import time
+from fractions import Fraction
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+
+import folder_paths
+import comfy.model_management as mm
+
+from . import geiru_media_io as media_io
+from . import geiru_video_mask as vmask
+
+FPS = 24
+WHO = "Geiru Video Splitter"
+ROUTE = "/geiru_video"
+SUBFOLDER = "geiru_video"                 # uploads live in input/geiru_video/
+SESS_DIR = "geiru_video/sessions"         # saved edits (Save edit / Load edit)
+CLIPS_DIR = "prepped_video"               # output/prepped_video/<split_name>/: Split and save
+EXPORT_DIR = "geiru_video_exports"        # output/geiru_video_exports/: Export, Export base video, Save mask preview
+VIDEO_EXT = (".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi")
+CHUNK = 16
+H3_AREA = 768 * 1344                      # MiniMax H3's standard canvas area
+FILLS = {"grey": (0.5, 0.5, 0.5), "black": (0.0, 0.0, 0.0), "white": (1.0, 1.0, 1.0),
+         "green": (0.0, 1.0, 0.0), "blue": (0.0, 0.0, 1.0)}
+
+
+# ---------------------------------------------------------------- the H3 math (same as the Audio Splitter)
+def clip_frames(seconds):
+    f = max(5, round(float(seconds) * FPS))
+    return 5 + 17 * math.ceil((f - 5) / 17)
+
+
+def layout(duration, seconds, overlap, count):
+    """Clip list for `duration` seconds of video: [(start_s, end_s, pad_s)], plus frames per clip."""
+    L = clip_frames(seconds)
+    step = L - int(overlap)
+    if step <= 0:
+        raise ValueError(f"{WHO}: overlap_frames ({overlap}) must be smaller than the clip ({L} frames).")
+    total = round(duration * FPS)
+    n = int(count) if int(count) > 0 else max(1, math.ceil(max(0, total - L) / step) + 1)
+    clips = []
+    for i in range(n):
+        s = i * step / FPS
+        e = s + L / FPS
+        clips.append((s, e, max(0.0, e - duration)))
+    return clips, L
+
+
+# ---------------------------------------------------------------- files and state
+def safe_name(n):
+    s = "".join(c if (c.isalnum() or c in "-_.") else "_" for c in str(n).strip()).strip("._")
+    return s or "clips"
+
+
+def parse_state(edit_state):
+    try:
+        s = json.loads(edit_state) if isinstance(edit_state, str) else dict(edit_state or {})
+    except Exception:
+        s = {}
+    return s if isinstance(s, dict) else {}
+
+
+def kept_range(state, info=None):
+    """(start, end) in seconds of the file: the part the trim keeps."""
+    info = info or media_io.probe(state["file"])
+    dur = float(info.get("duration") or 0)
+    t = state.get("trim") if isinstance(state.get("trim"), dict) else {}
+    a = max(0.0, float(t.get("start") or 0))
+    b = float(t["end"]) if t.get("end") else dur
+    b = min(b, dur) if dur else b
+    if b - a < 5 / FPS:
+        raise ValueError(f"{WHO}: the trim keeps less than 5 frames.")
+    return a, b
+
+
+def out_size(state, info=None, limit=True):
+    """(width, height) of the clips: the frame turned, cropped, capped by the Edit screen's size, kept inside
+    MiniMax H3's standard area when `limit`, and snapped to 32."""
+    t = state.get("target")                         # Geiru Reference To Video's width and height, when it is wired in:
+    if isinstance(t, (list, tuple)) and len(t) == 2:   # that node decides the size, and the picture is cropped to its shape
+        try:
+            tw, th = int(t[0]), int(t[1])
+            if tw >= 32 and th >= 32:
+                return max(32, round(tw / 32) * 32), max(32, round(th / 32) * 32)
+        except Exception:
+            pass
+    info = info or media_io.probe(state["file"])
+    w, h = float(info["width"]), float(info["height"])
+    if vmask._quarter(state.get("rotate")) % 2:
+        w, h = h, w
+    c = state.get("crop") if isinstance(state.get("crop"), dict) else None
+    if c:
+        w, h = w * float(c.get("w", 1)), h * float(c.get("h", 1))
+    cap = int(state.get("resize") or 0)
+    if cap and max(w, h) > cap:
+        k = cap / max(w, h)
+        w, h = w * k, h * k
+    if limit and w * h > H3_AREA:
+        k = math.sqrt(H3_AREA / (w * h))
+        w, h = w * k, h * k
+    return max(32, round(w / 32) * 32), max(32, round(h / 32) * 32)
+
+
+def framing_crop(state, info=None, limit=True):
+    """The crop the clips are really cut with: the Edit screen's crop (or the whole picture), trimmed evenly at two
+    sides so its shape is exactly the clips' size. H3 needs sizes in steps of 32, and the picture is cropped to that
+    shape instead of being squeezed into it. Returns {"x", "y", "w", "h"} as fractions of the (turned) frame."""
+    info = info or media_io.probe(state["file"])
+    W, H = float(info["width"]), float(info["height"])
+    if vmask._quarter(state.get("rotate")) % 2:
+        W, H = H, W
+    c = state.get("crop") if isinstance(state.get("crop"), dict) else None
+    x, y, w, h = (float(c.get("x", 0)), float(c.get("y", 0)), float(c.get("w", 1)), float(c.get("h", 1))) if c else (0.0, 0.0, 1.0, 1.0)
+    tw, th = out_size(state, info, limit)
+    cw, ch, want = W * w, H * h, tw / th
+    if cw / ch > want:                              # too wide: trim left and right
+        nw = ch * want / W
+        x, w = x + (w - nw) / 2, nw
+    else:                                           # too tall: trim top and bottom
+        nh = cw / want / H
+        y, h = y + (h - nh) / 2, nh
+    return {"x": x, "y": y, "w": w, "h": h}
+
+
+def file_stamp(annotated):
+    p = media_io.resolve(annotated)
+    st = os.stat(p)
+    return [os.path.abspath(p), st.st_mtime_ns, st.st_size]
+
+
+# ---------------------------------------------------------------- from video_edit.py (Adudeguyman, MIT)
+def resize_frames(frames, tw, th):
+    """[N, H, W, 3] uint8 or float -> float32 [N, th, tw, 3], a chunk at a time on the GPU."""
+    n, h, w = frames.shape[:3]
+    dev = mm.get_torch_device()
+    out = torch.empty((n, th, tw, 3), dtype=torch.float32)
+    for i in range(0, n, CHUNK):
+        x = frames[i:i + CHUNK, ..., :3].to(dev)
+        x = x.float() / 255.0 if x.dtype == torch.uint8 else x.float()
+        if (h, w) != (th, tw):
+            x = x.movedim(-1, 1)
+            if th * tw < h * w:
+                x = F.interpolate(x, size=(th, tw), mode="area")
+            else:
+                x = F.interpolate(x, size=(th, tw), mode="bicubic", align_corners=False).clamp(0, 1)
+            x = x.movedim(1, -1)
+        out[i:i + CHUNK] = x.cpu()
+    return out
+
+
+def resize_mask(mask, tw, th):
+    """[N, h, w] -> [N, th, tw], 1 wherever any source pixel was masked, so a thin edge never shrinks away."""
+    if tuple(mask.shape[1:]) == (th, tw):
+        return (mask > 0.5).float()
+    dev = mm.get_torch_device()
+    out = torch.empty((mask.shape[0], th, tw), dtype=torch.float32)
+    for i in range(0, mask.shape[0], CHUNK):
+        m = (mask[i:i + CHUNK].to(dev) > 0.5).float()[:, None]
+        m = F.interpolate(m, size=(th, tw), mode="area" if th * tw < m.shape[-2] * m.shape[-1] else "nearest")
+        out[i:i + CHUNK] = (m[:, 0] > 0).float().cpu()
+    return out
+
+
+def _separable(fn, x, px):
+    k = 2 * px + 1
+    x = fn(x, (1, k), stride=1, padding=(0, px))
+    return fn(x, (k, 1), stride=1, padding=(px, 0))
+
+
+def _box(x, k, stride, padding):
+    return F.avg_pool2d(x, k, stride=stride, padding=padding, count_include_pad=False)
+
+
+def grow_mask(mask, px):
+    """Widen [N, H, W] by px pixels (a square dilation), as two 1-D passes on the GPU."""
+    if px <= 0:
+        return mask
+    dev = mm.get_torch_device()
+    out = torch.empty_like(mask)
+    for i in range(0, mask.shape[0], CHUNK):
+        m = mask[i:i + CHUNK].to(dev, torch.float32)[:, None]
+        out[i:i + CHUNK] = _separable(F.max_pool2d, m, px)[:, 0].to(out.device)
+    return out
+
+
+def latent_mask(mask, frame_counts, lat_h, lat_w):
+    """Pixel mask [F, H, W] -> [1, 1, T, lat_h, lat_w]. Each latent frame and each 16x16 cell is masked when any
+    pixel it covers is."""
+    cells = F.adaptive_max_pool2d(mask[:, None], (lat_h, lat_w))[:, 0]
+    rows, at = [], 0
+    for n in frame_counts:
+        rows.append(cells[at:at + n].amax(dim=0))
+        at += n
+    return torch.stack(rows)[None, None]
+
+
+def feather_latent(mask, cells):
+    """[1, 1, T, h, w] latent mask -> the same with a ramp `cells` wide outside it, so H3 blends the edge."""
+    if cells <= 0:
+        return mask
+    x = near = mask[0].movedim(0, 1)                            # [T, 1, h, w]
+    out = x
+    for k in range(1, cells + 1):
+        near = F.max_pool2d(near, 3, stride=1, padding=1)
+        out = torch.maximum(out, near * (1 - k / (cells + 1)))
+    return out.movedim(1, 0)[None]
+
+
+def gaussian_blur(f, sigma):
+    """[n, 3, h, w] through an exact separable Gaussian of `sigma` pixels; the edges are extended."""
+    r = max(1, math.ceil(3 * sigma))
+    k = torch.exp(-0.5 * (torch.arange(-r, r + 1, device=f.device, dtype=torch.float32) / sigma) ** 2)
+    k = (k / k.sum()).repeat(3, 1, 1, 1)
+    f = F.conv2d(F.pad(f, (r, r, 0, 0), mode="replicate"), k.view(3, 1, 1, -1), groups=3)
+    return F.conv2d(F.pad(f, (0, 0, r, r), mode="replicate"), k.view(3, 1, -1, 1), groups=3)
+
+
+def _h3():
+    try:
+        from comfy.ldm.minimax.model import FRAME_PER_TOKEN
+        from comfy_extras.nodes_minimax_h3 import temporal_shape, _encode_ref_audio
+    except Exception as exc:
+        raise RuntimeError(f"{WHO}: this ComfyUI has no native MiniMax H3 support; update it.") from exc
+    return FRAME_PER_TOKEN, temporal_shape, _encode_ref_audio
+
+
+# ---------------------------------------------------------------- the clip: frames, sound, mask
+def load_frames(state, a, b, size, info=None, limit=True):
+    """The video between a and b seconds of the file, as the Edit screen frames it (turned, mirrored, cropped) at
+    `size` (w, h): uint8-range float32 [n, h, w, 3] in 0..1."""
+    crop = framing_crop(state, info, limit)         # cropped to the clips' shape, never squeezed into it
+    mirror, rotate = bool(state.get("mirror")), state.get("rotate") or 0
+    if vmask._quarter(rotate):
+        raw = media_io.load_video_frames(state["file"], start=a or None, end=b, as_uint8=True)
+        raw = vmask.turn_frames(raw, rotate)
+        raw = media_io._apply_crop(media_io._apply_mirror(raw, mirror), crop)
+    else:
+        raw = media_io.load_video_frames(state["file"], start=a or None, end=b, crop=crop, mirror=mirror, as_uint8=True)
+    return resize_frames(raw, size[0], size[1])
+
+
+def fit_length(x, L):
+    """[n, ...] -> exactly L along the first axis: cut, or the last one held."""
+    n = x.shape[0]
+    if n >= L:
+        return x[:L]
+    if n == 0:
+        raise ValueError(f"{WHO}: no frames were read for this clip.")
+    return torch.cat([x, x[-1:].expand(L - n, *x.shape[1:])], dim=0)
+
+
+def load_sound(state, a, b, L):
+    """The clip's sound as {"waveform": [1, C, N], "sample_rate"}, padded with silence to L frames. Silence when
+    the video has none."""
+    want = L / FPS
+    wave, sr = None, 44100
+    if state.get("has_audio"):
+        try:
+            d = media_io.extract_audio(state["file"], start=a, end=b)
+            wave, sr = d["waveform"], int(d["sample_rate"])
+        except Exception as e:
+            print(f"[{WHO}] couldn't read the video's sound ({e}); this clip is silent.")
+    n = int(round(want * sr))
+    if wave is None or wave.numel() == 0:
+        return {"waveform": torch.zeros(1, 2, n), "sample_rate": sr}, False
+    wave = wave.float()
+    if wave.dim() == 2:
+        wave = wave[None]
+    if wave.shape[-1] < n:
+        wave = F.pad(wave, (0, n - wave.shape[-1]))
+    return {"waveform": wave[..., :n].contiguous(), "sample_rate": sr}, True
+
+
+def clip_mask_pixels(state, a, L, info=None, limit=True):
+    """The saved mask for the L frames from `a` seconds, framed like the clip (turned, mirrored, cropped), at the
+    size it was saved at: float [L, h, w]. None when the video has no mask."""
+    if not state.get("mask"):
+        return None
+    delta = (int(state.get("rotate") or 0) - int(state.get("mask_rotate") or 0)) % 360     # turned after it was masked
+    crop = framing_crop(state, info, limit)
+    return vmask.load_mask(state["mask"], L, start=a, mirror=bool(state.get("mirror")), crop=crop, rotate=delta)
+
+
+def mask_cells(state, pix, size, L):
+    """The area the sampler re-makes, on H3's latent grid: the mask grown, turned inside out when inverted, any-pixel
+    pooled to 16x16 cells and to latent frames, with the feather ramp outside it. Returns
+    (cells [1, 1, T, h/16, w/16] with the ramp, the same without it, pixel frames per latent frame)."""
+    FRAME_PER_TOKEN, temporal_shape, _enc = _h3()
+    tw, th = size
+    grow = float(state.get("mask_grow") if state.get("mask_grow") is not None else 25)
+    obj = grow_mask((pix > 0.5).float(), round(grow * pix.shape[-1] / tw))
+    rows = []
+    for i in range(0, L, CHUNK):
+        m = resize_mask(obj[i:i + CHUNK], tw, th)
+        rows.append(F.adaptive_max_pool2d((1.0 - m if state.get("mask_invert") else m)[:, None], (th // 16, tw // 16))[:, 0])
+    counts = [FRAME_PER_TOKEN[k % 5] for k in range(temporal_shape(L)[1])]
+    hard = latent_mask(torch.cat(rows), counts, th // 16, tw // 16)
+    feather = float(state.get("mask_feather") if state.get("mask_feather") is not None else 10)
+    return feather_latent(hard, math.ceil(feather / 16)), hard, counts
+
+
+def cells_to_frames(cells, counts, size, L):
+    """Latent cells [1, 1, T, h, w] -> the same blocks on every pixel frame: float [L, H, W]."""
+    latent_of = [t for t, c in enumerate(counts) for _ in range(c)][:L]
+    while len(latent_of) < L:
+        latent_of.append(latent_of[-1])
+    c = cells[0, 0]
+    out = torch.empty((L, size[1], size[0]), dtype=torch.float32)
+    for i in range(0, L, CHUNK):
+        out[i:i + CHUNK] = F.interpolate(c[latent_of[i:i + CHUNK]][:, None].float(), size=(size[1], size[0]), mode="nearest")[:, 0]
+    return out
+
+
+def fill_frames(frames, area, state):
+    """The clip with the masked area filled: a flat colour, or blurred. `area` is float [L, H, W], 1 = filled."""
+    how = str(state.get("mask_fill") or "green")
+    out = torch.empty_like(frames)
+    dev = mm.get_torch_device()
+    colour = FILLS.get(how)
+    if how == "custom":
+        hx = str(state.get("mask_fill_colour") or "#808080").lstrip("#")
+        try:
+            colour = tuple(int(hx[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
+        except Exception:
+            colour = FILLS["grey"]
+    for i in range(0, frames.shape[0], CHUNK):
+        f = frames[i:i + CHUNK].to(dev)
+        m = (area[i:i + CHUNK].to(dev) > 0.5).float()[..., None]
+        if colour is None:                                    # blurred
+            hidden = gaussian_blur(f.movedim(-1, 1), max(4.0, frames.shape[2] / 40)).movedim(1, -1)
+        else:
+            hidden = torch.tensor(colour, device=dev, dtype=torch.float32).expand_as(f)
+        out[i:i + CHUNK] = torch.lerp(f, hidden, m).cpu()
+    return out
+
+
+def make_video(images, audio):
+    try:
+        from comfy_api.latest import InputImpl, Types
+    except Exception as exc:
+        raise RuntimeError(f"{WHO}: this ComfyUI has no video type; update it.") from exc
+    return InputImpl.VideoFromComponents(Types.VideoComponents(images=images, audio=audio, frame_rate=Fraction(FPS)))
+
+
+def video_parts(video):
+    """(images [n, h, w, 3] float, audio or None) of a ComfyUI VIDEO."""
+    c = video.get_components()
+    return c.images, getattr(c, "audio", None)
+
+
+# ---------------------------------------------------------------- shot number, VAE, latent
+def find_shot(prompt):
+    """The Geiru Shot Counter's number, worked out the way the counter does it. None if there's no counter."""
+    try:
+        import nodes
+        for n in (prompt or {}).values():
+            if n.get("class_type") != "H3ClownShotCounter":
+                continue
+            inp = n.get("inputs", {})
+            cls = nodes.NODE_CLASS_MAPPINGS.get("H3ClownShotCounter")
+            if inp.get("use_classic_counter", True) or cls is None:
+                v = inp.get("shot_number", 1)
+                return None if isinstance(v, (list, tuple)) else int(v)
+            return int(cls._saved_shot(inp.get("latent_prefix", ""))) + 1
+    except Exception as e:
+        print(f"[{WHO}] couldn't read the Geiru Shot Counter: {e}")
+    return None
+
+
+def output_wired(prompt, unique_id, slot):
+    for n in (prompt or {}).values():
+        for v in n.get("inputs", {}).values():
+            if isinstance(v, (list, tuple)) and len(v) == 2 and str(v[0]) == str(unique_id) and int(v[1]) == slot:
+                return True
+    return False
+
+
+def vae_names():
+    try:
+        return list(folder_paths.get_filename_list("vae"))
+    except Exception:
+        return []
+
+
+def _call_node_all(name, **kw):
+    """Run one of ComfyUI's own nodes (old or new style) and return its outputs."""
+    import nodes
+    cls = nodes.NODE_CLASS_MAPPINGS.get(name)
+    if cls is None:
+        raise RuntimeError(f"{WHO}: ComfyUI's {name} node wasn't found.")
+    fn = getattr(cls, "FUNCTION", None)
+    res = getattr(cls(), fn)(**kw) if fn else cls.execute(**kw)
+    if isinstance(res, dict):
+        res = res.get("result", res)
+    return getattr(res, "result", None) or getattr(res, "args", None) or res
+
+
+_vae_cache = {}
+_latent_cache = {}
+
+
+def get_vae(name):
+    if name not in _vae_cache:
+        if len(_vae_cache) > 1:
+            _vae_cache.clear()
+        _vae_cache[name] = _call_node_all("VAELoader", vae_name=name)[0]     # the same loader the workflows use
+    return _vae_cache[name]
+
+
+def as_latent(video, video_mask, audio_latent, audio_mask):
+    import comfy.nested_tensor
+    return {"samples": comfy.nested_tensor.NestedTensor((video, audio_latent)),
+            "noise_mask": comfy.nested_tensor.NestedTensor((video_mask, audio_mask))}
+
+
+def encode_clip(video_vae, audio_vae, frames, audio, has_sound, cells, key):
+    """The clip as an audio-video latent with its noise mask (1 = re-made). The picture is kept except the masked
+    cells; the sound is kept when there is an audio VAE and the video has sound, otherwise it is made fresh."""
+    _fpt, temporal_shape, _encode_ref_audio = _h3()
+    k = hashlib.sha1(json.dumps(key, sort_keys=True, default=str).encode()).hexdigest()
+    hit = _latent_cache.get(k)
+    L = frames.shape[0]
+    _fc, latent_t, audio_t = temporal_shape(L)
+    if hit is None:
+        if len(_latent_cache) > 4:
+            _latent_cache.clear()
+        video = get_vae(video_vae).encode(frames).to(mm.intermediate_device())
+        if video.shape[2] != latent_t:
+            raise ValueError(f"{WHO}: the VAE gave {video.shape[2]} latent frames for {L} frames; H3 expects {latent_t}. "
+                             "Pick the MiniMax H3 video VAE in the node's video_vae box.")
+        audio_latent = torch.zeros([1, 32, 2, audio_t], device=video.device)
+        audio_mask = torch.ones_like(audio_latent)
+        if audio_vae != "none" and has_sound:
+            z, _t = _encode_ref_audio(get_vae(audio_vae), audio)
+            z = z.to(video.device)[..., :audio_t]
+            audio_latent[..., :z.shape[-1]] = z
+            audio_mask[..., :z.shape[-1]] = 0.0
+        hit = _latent_cache[k] = (video, audio_latent, audio_mask)
+    video, audio_latent, audio_mask = hit
+    video_mask = (cells.to(video.device) if cells is not None
+                  else torch.zeros([1, 1, video.shape[2], video.shape[3], video.shape[4]], device=video.device))
+    return as_latent(video, video_mask, audio_latent, audio_mask), float(audio_mask.mean()) < 0.5
+
+
+def build_clip(state, clip_seconds, overlap_frames, number_of_clips, shot, limit=True):
+    """Everything the node and the buttons need for one clip: (frames [L, H, W, 3], audio, has_sound, pixel mask or
+    None, info dict)."""
+    info = media_io.probe(state["file"])
+    t0, t1 = kept_range(state, info)
+    clips, L = layout(t1 - t0, clip_seconds, overlap_frames, number_of_clips)
+    if shot < 1 or shot > len(clips):
+        raise ValueError(f"{WHO}: shot {shot} is past the last clip. This video makes {len(clips)} clips "
+                         f"of {L} frames ({clip_seconds} s, overlap {overlap_frames}).")
+    s, e, pad = clips[shot - 1]
+    a, b = t0 + s, min(t0 + e, t1)
+    size = out_size(state, info, limit)
+    frames = fit_length(load_frames(state, a, b, size, info, limit), L)
+    audio, has_sound = load_sound(state, a, b, L)
+    real = max(1, min(L, round((b - a) * FPS)))                  # frames really in the kept video; the rest hold the last one
+    pix = clip_mask_pixels(state, a, real, info, limit)
+    if pix is not None:
+        pix = fit_length(pix, L)
+    return frames, audio, has_sound, pix, {"L": L, "clips": clips, "a": a, "b": b, "pad": pad, "size": size,
+                                           "t0": t0, "t1": t1, "s": s, "e": e}
+
+
+# ---------------------------------------------------------------- the nodes
+class GeiruVideoSplitter:
+    CATEGORY = "Geiru Cutting Room"
+    DESCRIPTION = ("Load one long video, trim, crop and mask it in the Edit screen, split it into overlapping H3-length "
+                   "clips, and send out the clip for the current shot: as a clean video, as a video with the masked area "
+                   "filled, and as an audio-video latent whose masked area MiniMax re-makes. Use the node's buttons to "
+                   "edit, split and save; ComfyUI's Run only sends out the current shot's clip. With nothing wired to "
+                   "shot_number it uses the Geiru Shot Counter in the workflow. Always 24 fps. "
+                   "Masking follows Adudeguyman's Fantastic H3 Prompt Builder.")
+    RETURN_TYPES = ("VIDEO", "VIDEO", "INT", "LATENT", "MASK")
+    RETURN_NAMES = ("video", "masked_video", "frame_count", "av_latent", "mask")
+    OUTPUT_TOOLTIPS = (
+        "What it is: this shot's clip, clean, with its sound, at 24 fps. The last clip holds its last frame to the full length.\n"
+        "Connect to: the Geiru Media Loader's video splitter input, or anything that takes VIDEO.",
+        "What it is: the same clip with the masked area filled (the mask fill picked in the Edit screen: a colour, or blurred).\n"
+        "Connect to: the Geiru Media Loader's video splitter input, when the reference should not show what is being replaced.",
+        "What it is: the clip's length in frames (5 + 17n at 24 fps).\n"
+        "Connect to: the length (frames) input of the node that makes the video latent, so the lengths match.",
+        "What it is: this shot's clip as an audio-video latent, made with the VAEs picked on the node. The picture is kept "
+        "except the masked area, which gets re-made; the sound is kept when an audio VAE is picked.\n"
+        "Connect to: Geiru Reference To Video's video splitter input (or straight to the sampler's latent input).",
+        "What it is: the area that gets re-made, as blocks: the same latent mask the sampler uses, scaled up to the clip's size.\n"
+        "Connect to: anything that takes MASK.",
+    )
+    FUNCTION = "run"
+    OUTPUT_NODE = False
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        vaes = vae_names()
+        low = [(v, v.lower()) for v in vaes]
+        def pick(word, prefer):
+            return next((v for v in prefer if v in vaes), None) or next(
+                (v for v, l in low if "minimax" in l and word in l), None) or next(
+                (v for v, l in low if "h3" in l and word in l), "none")
+        return {
+            "required": {
+                "edit_state": ("STRING", {"socketless": True, "default": "{}", "tooltip": "Set by the node's loader and Edit screen."}),
+                "video_vae": (["none"] + vaes, {"socketless": True, "default": pick("video", ("minimax_h3_video_vae_fp32.safetensors",)),
+                                                "tooltip": "The H3 video VAE, loaded inside the node for the av_latent output. "
+                                                           "none = the av_latent output is off."}),
+                "audio_vae": (["none"] + vaes, {"socketless": True, "default": pick("audio", ("minimax_h3_audio_vae_fp32.safetensors",)),
+                                                "tooltip": "The H3 audio VAE, loaded inside the node so the av_latent keeps the "
+                                                           "video's own sound. none = the sound is made fresh."}),
+                "clip_seconds": ("FLOAT", {"socketless": True, "default": 10.125, "min": 0.2, "max": 30.0, "step": 0.001, "round": 0.001,
+                                           "tooltip": "Clip length in seconds. Snapped up to an H3 length "
+                                                      "(5 + 17k frames at 24 fps): 10 s = 243 frames."}),
+                "overlap_frames": ("INT", {"socketless": True, "default": 39, "min": 0, "max": 340, "step": 17,
+                                           "tooltip": "Frames each clip shares with the clip before it (5, 22, 39, 56...)."}),
+                "number_of_clips": ("INT", {"socketless": True, "default": 0, "min": 0, "max": 999, "step": 1,
+                                            "tooltip": "0 = auto: as many clips as the video fills."}),
+                "split_name": ("STRING", {"socketless": True, "default": "clips",
+                                          "tooltip": "Name of the clips' folder: output/prepped_video/<name>/ when you press Split and save."}),
+                "size_limit": (["H3 standard", "as set in Edit"], {"socketless": True, "default": "H3 standard",
+                                "tooltip": "H3 standard: clips are kept inside MiniMax H3's standard picture area (768 x 1344, about "
+                                           "one megapixel), so the latent is a size the model is made for. as set in Edit: only the Edit "
+                                           "screen's size setting applies (bigger clips need much more VRAM)."}),
+            },
+            "optional": {
+                "shot_number": ("INT", {"forceInput": True,
+                                        "tooltip": "Optional. Wire a number here to override the Geiru Shot Counter "
+                                                   "the node finds by itself."}),
+                "bypass": ("BOOLEAN", {"socketless": True, "default": False,
+                                       "tooltip": "On: the node does nothing and sends out nothing, so Geiru Reference To Video "
+                                                  "passes its own latent straight through."}),
+                "clip_frames": ("INT", {"forceInput": True,
+                                        "tooltip": "Optional. The clip length in frames, wired from the same number that sets your video "
+                                                   "length, so the two always match. Snapped to an H3 length (5 + 17n). It replaces "
+                                                   "clip_seconds; the number arrives when you press Run, so the node's timeline shows it after a run."}),
+                "context_overlap": ("INT", {"forceInput": True,
+                                            "tooltip": "Optional. The overlap in frames, wired from the same number as Geiru Context's head "
+                                                       "frames. It replaces overlap_frames; the number arrives when you press Run."}),
+            },
+            "hidden": {"prompt": "PROMPT", "unique_id": "UNIQUE_ID"},
+        }
+
+    @classmethod
+    def IS_CHANGED(cls, **kw):
+        return float("nan")          # the shot can change with nothing on this node changing
+
+    def run(self, edit_state, video_vae, audio_vae, clip_seconds, overlap_frames, number_of_clips, split_name,
+            size_limit="H3 standard", shot_number=None, bypass=False, prompt=None, unique_id=None,
+            context_overlap=None, **kw):
+        wired = {}                                 # numbers wired in replace the node's own; the panel is told so it can match
+        if kw.get("clip_frames") is not None and int(kw["clip_frames"]) > 0:
+            clip_seconds = int(kw["clip_frames"]) / FPS
+            wired["frames"] = clip_frames(clip_seconds)
+        if context_overlap is not None and int(context_overlap) >= 0:
+            overlap_frames = int(context_overlap)
+            wired["overlap"] = overlap_frames
+        L = clip_frames(clip_seconds)
+        if bypass:
+            print(f"[{WHO}] bypassed: nothing is sent out")
+            return {"ui": {"geiru_shot": [int(shot_number or 1)], "geiru_wired": [wired]}, "result": (None, None, L, None, None)}
+        state = parse_state(edit_state)
+        if not state.get("file"):
+            raise ValueError(f"{WHO}: no video is loaded. Press Load file on the node (or switch Bypass on).")
+        if shot_number is not None:
+            shot, how = int(shot_number), "wired"
+        else:
+            found = find_shot(prompt)
+            shot, how = (found, "Geiru Shot Counter") if found is not None else (1, "no counter found, using 1")
+        limit = size_limit != "as set in Edit"
+        t = time.perf_counter()
+        frames, audio, has_sound, pix, c = build_clip(state, clip_seconds, overlap_frames, number_of_clips, shot, limit)
+        size = c["size"]
+        cells = hard = counts = None
+        if pix is not None:
+            cells, hard, counts = mask_cells(state, pix, size, L)
+            if not bool(hard.any()):
+                cells = hard = None
+        if hard is not None:
+            mask = cells_to_frames(cells, counts, size, L)
+            masked = fill_frames(frames, cells_to_frames(hard, counts, size, L), state)
+        else:
+            mask = torch.zeros((L, size[1], size[0]), dtype=torch.float32)
+            masked = frames
+        av, note = None, ""
+        if output_wired(prompt, unique_id, 3):
+            if video_vae == "none":
+                raise ValueError(f"{WHO}: the av_latent output is connected, but no video VAE is picked. "
+                                 "Pick the H3 video VAE in the node's video_vae box.")
+            key = [file_stamp(state["file"]), round(c["a"], 4), L, size, state.get("crop"), bool(state.get("mirror")),
+                   int(state.get("rotate") or 0), video_vae, audio_vae]
+            av, kept_sound = encode_clip(video_vae, audio_vae, frames, audio, has_sound, cells, key)
+            note = (f", latent: {float(cells.mean()):.0%} of the picture re-made" if cells is not None
+                    else ", latent: no mask on this clip, so the whole picture is kept") + \
+                   (", sound kept" if kept_sound else ", sound made fresh")
+        print(f"[{WHO}] shot {shot} ({how}) -> clip {shot} of {len(c['clips'])}: {c['s']:.2f}-{c['e']:.2f}s of the kept "
+              f"video, {L} frames at {size[0]}x{size[1]}" + (f", last {c['pad']:.2f}s holds the last frame" if c["pad"] > 0.005 else "")
+              + note + f" ({time.perf_counter() - t:.1f}s)")
+        return {"ui": {"geiru_shot": [shot], "geiru_wired": [wired]},
+                "result": (make_video(frames, audio if has_sound else None), make_video(masked, audio if has_sound else None), L, av, mask)}
+
+
+# ---------------------------------------------------------------- writing video files
+def write_video(path, chunks, size, audio=None):
+    """Write an mp4 at 24 fps from an iterator of float [n, H, W, 3] chunks, with stereo sound when given."""
+    import av
+    w, h = size[0] // 2 * 2, size[1] // 2 * 2
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".part.mp4"
+    with av.open(tmp, "w") as c:
+        vs = c.add_stream("libx264", rate=FPS)
+        vs.width, vs.height, vs.pix_fmt = w, h, "yuv420p"
+        vs.options = {"crf": "16", "preset": "medium"}
+        ast = None
+        if audio is not None and audio["waveform"].numel():
+            sr = int(audio["sample_rate"])
+            ast = c.add_stream("aac", rate=sr)
+        for chunk in chunks:
+            arr = (chunk[:, :h, :w].clamp(0, 1) * 255.0 + 0.5).to(torch.uint8).cpu().numpy()
+            for f in arr:
+                for p in vs.encode(av.VideoFrame.from_ndarray(f, format="rgb24")):
+                    c.mux(p)
+        for p in vs.encode():
+            c.mux(p)
+        if ast is not None:
+            wave = audio["waveform"][0].float().cpu()
+            if wave.shape[0] == 1:
+                wave = wave.repeat(2, 1)
+            arr = np.ascontiguousarray(wave[:2].numpy().astype(np.float32))
+            for i in range(0, arr.shape[1], 1024 * 64):
+                fr = av.AudioFrame.from_ndarray(np.ascontiguousarray(arr[:, i:i + 1024 * 64]), format="fltp", layout="stereo")
+                fr.sample_rate = sr
+                for p in ast.encode(fr):
+                    c.mux(p)
+            for p in ast.encode():
+                c.mux(p)
+    os.replace(tmp, path)
+
+
+def _unique(path):
+    base, ext = os.path.splitext(path)
+    i, p = 1, path
+    while os.path.exists(p):
+        i += 1
+        p = f"{base}_{i:03d}{ext}"
+    return p
+
+
+_job_lock = threading.Lock()
+_job = {"running": False, "label": "", "error": None, "result": None, "done": 0, "total": 0, "id": 0}
+
+
+def _start(label, fn):
+    with _job_lock:
+        if _job["running"]:
+            return {"ok": False, "error": f"Still busy: {_job['label']}."}
+        _job.update(running=True, label=label, error=None, result=None, done=0, total=0, id=_job["id"] + 1)
+
+    def work():
+        try:
+            res = fn(lambda done, total: _job.update(done=done, total=total))
+            _job.update(result=res)
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            _job.update(error=str(e))
+        finally:
+            _job.update(running=False)
+    threading.Thread(target=work, daemon=True).start()
+    return {"ok": True, "started": True}
+
+
+def clips_folder(split_name):
+    return os.path.join(folder_paths.get_output_directory(), CLIPS_DIR, safe_name(split_name))
+
+
+def split_and_save(b, progress):
+    """Every clip as an mp4 with its sound, in output/prepped_video/<split_name>/."""
+    state = parse_state(b.get("state"))
+    limit = b.get("size_limit") != "as set in Edit"
+    info = media_io.probe(state["file"])
+    t0, t1 = kept_range(state, info)
+    secs, ov, cnt = float(b.get("clip_seconds") or 10), int(b.get("overlap_frames") or 0), int(b.get("number_of_clips") or 0)
+    clips, L = layout(t1 - t0, secs, ov, cnt)
+    d = clips_folder(b.get("split_name") or "clips")
+    os.makedirs(d, exist_ok=True)
+    out = []
+    for i in range(1, len(clips) + 1):
+        progress(i - 1, len(clips))
+        frames, audio, has_sound, _pix, c = build_clip(state, secs, ov, cnt, i, limit)
+        fn = os.path.join(d, f"clip_{i:03d}.mp4")
+        write_video(fn, (frames[k:k + 32] for k in range(0, L, 32)), c["size"], audio if has_sound else None)
+        out.append(os.path.basename(fn))
+    progress(len(clips), len(clips))
+    with open(os.path.join(d, "split.json"), "w", encoding="utf-8") as f:
+        json.dump({"source": os.path.basename(str(state["file"]).split(" [")[0]), "frames": L, "overlap": ov, "clips": out}, f)
+    return {"folder": d, "count": len(out), "frames": L}
+
+
+def _whole(state, limit, progress, paint=None, step=5.0):
+    """The kept video in pieces of `step` seconds, as the clips are framed: yields float [n, H, W, 3]."""
+    info = media_io.probe(state["file"])
+    t0, t1 = kept_range(state, info)
+    size = out_size(state, info, limit)
+    n_steps = max(1, math.ceil((t1 - t0) / step))
+    for k in range(n_steps):
+        progress(k, n_steps)
+        a, b = t0 + k * step, min(t1, t0 + (k + 1) * step)
+        want = round(b * FPS) - round(a * FPS)
+        if want <= 0:
+            continue
+        frames = fit_length(load_frames(state, a, b, size, info, limit), want)
+        yield paint(frames, a, size) if paint else frames
+    progress(n_steps, n_steps)
+
+
+def export_video(b, progress):
+    """The whole kept video as one file: 'base' = clean (for masking elsewhere), 'preview' = the mask drawn on it."""
+    state = parse_state(b.get("state"))
+    kind = b.get("kind") or "base"
+    limit = b.get("size_limit") != "as set in Edit"
+    info = media_io.probe(state["file"])
+    t0, t1 = kept_range(state, info)
+    size = out_size(state, info, limit)
+    stem = safe_name(os.path.splitext(os.path.basename(str(state["file"]).split(" [")[0]))[0])[:60]
+    path = _unique(os.path.join(folder_paths.get_output_directory(), EXPORT_DIR, f"{stem}_{'mask_preview' if kind == 'preview' else 'base'}.mp4"))
+    paint = None
+    if kind == "preview":
+        if not state.get("mask"):
+            raise ValueError("There is no saved mask yet. Press Use this mask first.")
+
+        def paint(frames, a, size):
+            n = frames.shape[0]
+            pix = clip_mask_pixels(state, a, n, info, limit)
+            grow = float(state.get("mask_grow") if state.get("mask_grow") is not None else 25)
+            own = resize_mask((pix > 0.5).float(), size[0], size[1])
+            grown = resize_mask(grow_mask((pix > 0.5).float(), round(grow * pix.shape[-1] / size[0])), size[0], size[1])
+            if state.get("mask_invert"):
+                own, grown = 1.0 - own, 1.0 - grown
+            ring = (grown - own).clamp(0, 1)[..., None]
+            own = own[..., None]
+            green = torch.tensor((0.11, 0.62, 0.46)).expand_as(frames)
+            red = torch.tensor((0.89, 0.29, 0.29)).expand_as(frames)
+            out = torch.lerp(frames, green, ring * 0.5)
+            return torch.lerp(out, red, own * 0.5)
+    audio = None
+    if state.get("has_audio"):
+        try:
+            audio = media_io.extract_audio(state["file"], start=t0, end=t1)
+        except Exception as e:
+            print(f"[{WHO}] export: couldn't read the sound ({e}); the file is silent.")
+    write_video(path, _whole(state, limit, progress, paint), size, audio)
+    return {"file": path, "width": size[0] // 2 * 2, "height": size[1] // 2 * 2, "seconds": round(t1 - t0, 2)}
+
+
+# ---------------------------------------------------------------- saved edits (Save edit / Load edit)
+def _sess_dir():
+    d = os.path.join(folder_paths.get_input_directory(), SESS_DIR)
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def session_list():
+    out = []
+    d = _sess_dir()
+    for fn in sorted(os.listdir(d)):
+        if fn.endswith(".json"):
+            p = os.path.join(d, fn)
+            try:
+                with open(p, encoding="utf-8") as f:
+                    data = json.load(f)
+                out.append({"name": data.get("name") or fn[:-5], "file": str((data.get("state") or {}).get("name") or ""),
+                            "saved": os.path.getmtime(p), "masked": bool((data.get("state") or {}).get("mask"))})
+            except Exception:
+                continue
+    return sorted(out, key=lambda x: -x["saved"])
+
+
+def session_save(name, data, overwrite=False):
+    name = str(name or "").strip()
+    if not name:
+        return {"ok": False, "error": "Give it a name first."}
+    p = os.path.join(_sess_dir(), safe_name(name) + ".json")
+    if os.path.exists(p) and not overwrite:
+        return {"ok": False, "exists": True, "error": f"There is already an edit called {name}."}
+    with open(p, "w", encoding="utf-8") as f:
+        json.dump({"name": name, **(data if isinstance(data, dict) else {})}, f)
+    return {"ok": True, "name": name}
+
+
+def session_load(name):
+    p = os.path.join(_sess_dir(), safe_name(name) + ".json")
+    if not os.path.isfile(p):
+        return {"ok": False, "error": f"The saved edit {name} is missing."}
+    with open(p, encoding="utf-8") as f:
+        return {"ok": True, "data": json.load(f)}
+
+
+def describe(annotated):
+    """What the panel needs to know about a video file."""
+    info = media_io.probe(annotated)
+    if not info.get("width") or not info.get("duration"):
+        raise ValueError("Couldn't read that file as a video.")
+    name = os.path.basename(str(annotated).split(" [")[0])
+    return {"kind": "video", "file": annotated, "name": name, "width": int(info["width"]), "height": int(info["height"]),
+            "duration": float(info["duration"]), "fps": float(info.get("fps") or FPS), "has_audio": bool(info.get("has_audio"))}
+
+
+def list_videos():
+    base = folder_paths.get_input_directory()
+    out = []
+    for sub in ("", SUBFOLDER):
+        d = os.path.join(base, sub)
+        if not os.path.isdir(d):
+            continue
+        for fn in sorted(os.listdir(d)):
+            if fn.lower().endswith(VIDEO_EXT) and os.path.isfile(os.path.join(d, fn)):
+                out.append((f"{sub}/{fn}" if sub else fn) + " [input]")
+    return out
+
+
+# ---------------------------------------------------------------- routes
+try:
+    from server import PromptServer
+    from aiohttp import web
+    routes = PromptServer.instance.routes
+
+    async def _body(request):
+        try:
+            return await request.json()
+        except Exception:
+            return {}
+
+    def _json(fn):
+        async def handler(request):
+            b = await _body(request)
+            try:
+                return web.json_response(await asyncio.to_thread(fn, b))
+            except Exception as e:
+                return web.json_response({"ok": False, "error": str(e)})
+        return handler
+
+    routes.post(ROUTE + "/describe")(_json(lambda b: {"ok": True, "item": describe(str(b.get("file") or ""))}))
+    routes.get(ROUTE + "/videos")(_json(lambda b: {"ok": True, "files": list_videos()}))
+    routes.post(ROUTE + "/layout")(_json(lambda b: (lambda st: (lambda t: {
+        "ok": True, "kept": [t[0], t[1]], "size": out_size(st, None, b.get("size_limit") != "as set in Edit"),
+        "frames": clip_frames(float(b.get("clip_seconds") or 10)),
+        "clips": [[round(s, 4), round(e, 4), round(p, 4)] for s, e, p in layout(
+            t[1] - t[0], float(b.get("clip_seconds") or 10), int(b.get("overlap_frames") or 0), int(b.get("number_of_clips") or 0))[0]]})(
+        kept_range(st)))(parse_state(b.get("state")))))
+    routes.post(ROUTE + "/mask_compose")(_json(lambda b: {"ok": True, "mask": vmask.compose_layers(
+        str(b.get("clip") or ""), b.get("layers") or [], float(b.get("start") or 0), float(b.get("end") or 0),
+        fill=bool(b.get("fill")), rotate=int(b.get("rotate") or 0))}))
+    routes.post(ROUTE + "/alpha")(_json(lambda b: {"ok": True, "mask": vmask.alpha_mask(
+        str(b.get("clip") or ""), str(b.get("alpha") or ""), float(b.get("start") or 0), float(b.get("end") or 0),
+        rotate=int(b.get("rotate") or 0), mirror=bool(b.get("mirror")), crop=b.get("crop"), invert=bool(b.get("invert")),
+        threshold=float(b.get("threshold") or 0.5), grow=int(b.get("grow") or 0))}))
+    routes.post(ROUTE + "/split")(_json(lambda b: _start("splitting and saving the clips", lambda p: split_and_save(b, p))))
+    routes.post(ROUTE + "/export")(_json(lambda b: _start(
+        "saving the mask preview" if b.get("kind") == "preview" else "exporting the video", lambda p: export_video(b, p))))
+    routes.get(ROUTE + "/job")(_json(lambda b: {"ok": True, **{k: _job[k] for k in ("running", "label", "error", "result", "done", "total")}}))
+    routes.post(ROUTE + "/clips_saved")(_json(lambda b: {"ok": True, "exists": os.path.isdir(clips_folder(b.get("split_name") or "clips")),
+                                                        "folder": clips_folder(b.get("split_name") or "clips")}))
+
+    def _open(b):
+        d = clips_folder(b.get("split_name") or "clips") if not b.get("exports") else os.path.join(folder_paths.get_output_directory(), EXPORT_DIR)
+        if not os.path.isdir(d):
+            return {"ok": False, "error": "That folder doesn't exist yet."}
+        import subprocess, sys
+        if sys.platform.startswith("win"):
+            os.startfile(d)
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", d])
+        else:
+            subprocess.Popen(["xdg-open", d])
+        return {"ok": True, "folder": d}
+    routes.post(ROUTE + "/open_clips")(_json(_open))
+    routes.get(ROUTE + "/sessions")(_json(lambda b: {"ok": True, "sessions": session_list()}))
+    routes.post(ROUTE + "/session_save")(_json(lambda b: session_save(b.get("name"), b.get("data"), bool(b.get("overwrite")))))
+    routes.post(ROUTE + "/session_load")(_json(lambda b: session_load(b.get("name"))))
+except Exception as _e:                                       # no server (tests): the nodes still import
+    print(f"[{WHO}] routes not registered: {_e}")
+
+
+NODE_CLASS_MAPPINGS = {
+    "GeiruVideoSplitter": GeiruVideoSplitter,
+    **vmask.NODE_CLASS_MAPPINGS,
+}
+NODE_DISPLAY_NAME_MAPPINGS = {
+    "GeiruVideoSplitter": "Geiru Video Splitter",
+    **vmask.NODE_DISPLAY_NAME_MAPPINGS,
+}

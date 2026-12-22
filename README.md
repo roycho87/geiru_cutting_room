@@ -8,6 +8,8 @@ ComfyUI nodes for making long MiniMax H3 videos, shot by shot or window by windo
 | **Geiru Media Loader** | Holds the reference pictures, videos and audio for each clip or window. |
 | **Geiru Reference To Video** | MiniMax H3 Reference To Video, fed by the two nodes above. One conditioning per window. |
 | **Geiru Audio Splitter** | Load, record, edit and split one long audio track into H3-length clips, one per shot. |
+| **Geiru Video Splitter** | Load one long video, trim, crop and mask it, and split it into H3-length clips, one per shot, for video-to-video edits. |
+| **Geiru Clip Combiner** | Joins your finished shot videos back into one video, with the overlaps cut out and the sound blended at every seam. |
 
 ---
 
@@ -26,7 +28,7 @@ Then install its Python libraries with ComfyUI's own Python (ComfyUI Manager and
 pip install -r ComfyUI/custom_nodes/geiru_cutting_room/requirements.txt
 ```
 
-No other node packs are needed. Separate (Demucs), Transcribe (Whisper) and the voice changer (ChatterBox) are built in. Each downloads its model the first time you use it. The voice changer also uses ChatterBox weights you already have in `models/TTS/chatterbox/English/`, if TTS Audio Suite put them there.
+No other node packs are needed. The Video Splitter's Auto Mask uses the SAM 3 nodes built into ComfyUI: put a SAM 3.1 checkpoint in `models/checkpoints` and pick it in the Mask tab. Separate (Demucs), Transcribe (Whisper) and the voice changer (ChatterBox) are built in. Each downloads its model the first time you use it. The voice changer also uses ChatterBox weights you already have in `models/TTS/chatterbox/English/`, if TTS Audio Suite put them there.
 
 **Optional:** **[Geiru Context Suite](https://github.com/roycho87/geiru_context_suite)**. The nodes here work with its Hybrid Windows, Save / Load Latent, Chain and Shot Counter: the Audio Splitter reads the shot number from the Geiru Shot Counter by itself, and Geiru Save Latent saves each clip's prompt and reference links from Geiru Prompt.
 
@@ -61,6 +63,11 @@ Pick the mode at the top:
 - If you press Approve without adding a clip, the next clip uses the most recent prompt.
 - Works with Geiru Save / Load Latent and with H3 Motion Context's. Set the Geiru Shot Counter to "follow motion context" so it follows when you go back.
 
+**↺ Reset, Save and Load** sit on the top line.
+- **Save** writes every clip's and window's prompt, with its reference links, to one `.txt` file in `output/geiru_prompts/`. You can read and edit the file in any text editor.
+- **Load** brings a saved file back: every clip and window, with its references. It doesn't move the chain.
+- **↺ Reset** goes back to clip 1 (or window 1). Clip 1 stays, everything after it is removed, and in Motion Context mode the chain goes back to clip 1. If there are unsaved changes it asks first: Save and reset, Reset without saving, or Cancel.
+
 **References** opens a box with this clip's or window's pictures, videos and audio. Click one to put its tag in the prompt. Drag the box's corner to resize it.
 
 The `prompt` output is plain text, so in Motion Context mode it also works with the stock Reference To Video node.
@@ -80,6 +87,8 @@ Holds the reference files for each clip or window: up to 9 pictures, 3 videos an
 - **Other references in this chain:** files other clips used that the current one doesn't. Click one to bring it in.
 - A file that was moved or deleted is marked "file missing".
 - `audio splitter` (optional): this clip's audio from Geiru Audio Splitter. It becomes the first audio reference. When the Audio Splitter is bypassed (its bypass switch, or the node itself), its audio is left out.
+- `video splitter` (optional): this shot's clip from Geiru Video Splitter (its `video` or `masked_video` output). It becomes Video 1. When the Video Splitter is bypassed it is left out.
+- **Mute (🔊):** every video card has a mute button. A muted video is sent as a picture reference only, without its sound.
 - **Trim (✂):** every video and audio card has a ✂ button that opens a trim popup. Drag the two handles (or type start and end, or press `[` and `]` at the playhead) to keep only part of the file. Space plays the kept part, the mouse wheel zooms, and audio shows a waveform. The card then shows the kept part, and the popup warns when it is under 2 or over 15 seconds, the reference lengths MiniMax H3 was trained on. A trim belongs to the clip or window you're looking at and carries forward with the file; a trimmed video's own sound is trimmed with it.
 
 ## Geiru Reference To Video
@@ -91,8 +100,13 @@ MiniMax H3 Reference To Video, fed by the two nodes above. It runs the stock nod
 | prompt | From Geiru Prompt (or any text) |
 | references | From Geiru Media Loader |
 | width, height, length, ref_image_size | Same as the stock node |
+| video splitter (optional) | Geiru Video Splitter's `av_latent`. Its picture goes into the `LATENT` output. |
+| audio splitter (optional) | Geiru Audio Splitter's `audio_latent`. Its sound goes into the `LATENT` output. |
+| sound_source | Where the latent's sound comes from: **sampled sound** (MiniMax makes it, the default), **audio splitter** or **video splitter**. A splitter can only be picked while it is wired in and not bypassed. Wiring the audio splitter in picks it for you. |
 
-Outputs: `positive` and `LATENT`, same as the stock node.
+Outputs: `positive` and `LATENT`, same as the stock node. With a splitter wired in, `LATENT` already has that splitter's picture or sound in it, so it goes straight to the sampler.
+
+With the video splitter wired in, this node's width and height set the size of the video splitter's clips, and its length follows the video splitter's clip length.
 
 - **Motion Context:** it encodes the current clip's prompt and files once, like the stock node.
 - **Context Windows:** it makes one conditioning per window, each from that window's prompt and files. This replaces one Reference To Video node per window joined with Conditioning Combine.
@@ -144,7 +158,6 @@ It's my Clown Creator: the audio side of how I make Geiru.
 | Input | What it's for |
 |---|---|
 | shot_number (optional) | Which shot's clip to give out. Leave it empty to use the Geiru Shot Counter. |
-| latent (optional) | The latent on its way to the sampler, from your video latent node (for example MiniMax H3 Reference To Video). |
 | clip_frames (optional) | The clip length in frames, wired from the same number as your video length, so the two always match. It replaces the clip seconds box when you press Run. |
 | context_overlap (optional) | The overlap in frames, wired from the same number as Geiru Context's head frames. It replaces the overlap box when you press Run. |
 
@@ -155,14 +168,15 @@ When the clip length in frames is a multiple of 3 (for example 243 or 345), the 
 | Output | What it is | Connect to |
 |---|---|---|
 | audio | This shot's clip, stereo | Preview Audio, Save Audio, a video save node |
-| audio_latent | The clip as an H3 audio latent, locked except the parts you unlocked | LTXVConcatAVLatent, if you join picture and sound yourself |
+| audio_latent | The clip as an H3 audio latent, locked except the parts you unlocked | Geiru Reference To Video's `audio splitter` input (or LTXVConcatAVLatent, if you join picture and sound yourself) |
 | frame_count | The clip's length in frames | The length input of your video latent node |
 | text | The words spoken in this shot's clip, after Transcribe | A prompt box or a find-and-replace text node |
-| latent | Your incoming latent with its sound swapped for this clip | The sampler's latent input |
 
-**The easy way:** wire your video latent into `latent` and take `latent` out to the sampler. The node encodes the clip with the audio VAE (MiniMax H3 audio VAE by default), masks it, and joins it for you.
+**The easy way:** wire `audio_latent` into Geiru Reference To Video's `audio splitter` input. That node puts the clip's sound into its `LATENT` output, which goes to the sampler. The Audio Splitter encodes the clip with the audio VAE (MiniMax H3 audio VAE by default) and masks it.
 
-**Bypass:** tick Bypass to switch the node off. The latent passes straight through, so the rest of the workflow runs as normal.
+**Changed in 1.4.0:** the `latent` input and `latent` output are gone. Geiru Reference To Video does that job now. In an older workflow, wire `audio_latent` into Geiru Reference To Video's `audio splitter` input and take its `LATENT` to the sampler.
+
+**Bypass:** tick Bypass to switch the node off. It sends no audio latent, so Geiru Reference To Video leaves the sound alone and the rest of the workflow runs as normal. A bypassed node also lets go of the audio it was holding in the browser's memory.
 
 ---
 
@@ -210,6 +224,100 @@ Runs Whisper on the full audio and on each clip by itself. It runs in the backgr
 
 ---
 
+# Geiru Video Splitter
+
+Load one long video, trim, crop and mask it, and split it into H3-length clips. Each time ComfyUI runs, it gives out the clip for the current shot. It's the Audio Splitter's partner for video-to-video edits: mask the part of the picture MiniMax should re-make, and the rest of the picture is kept.
+
+The trim, crop and mask editor is from **[Adudeguyman](https://github.com/Adudeguyman/ComfyUI-Fantastic-MiniMaxH3-PromptBuilder)**'s Fantastic MiniMax H3 Prompt Builder.
+
+## How it works
+1. Press **Load file** (or click the file row, or drop a video on it).
+2. Set the clip length and overlap, the same way as on the Audio Splitter. The timeline shows every clip. Drag on the pictures to scrub, click a numbered box to play that clip.
+3. Press **✂ Edit** to trim, crop, rotate or mirror, and **◐ Mask** to mark what MiniMax should re-make.
+4. Wire `av_latent` into Geiru Reference To Video's `video splitter` input and press **Run**. The node finds the shot number from the **Geiru Shot Counter**, or you can wire a number into `shot_number`.
+
+**Split and save** writes every clip to `output/prepped_video/<split name>/`. **Export** saves the whole kept video as one file. **Save edit** and **Load edit** keep an edit under a name.
+
+## Size
+Geiru Reference To Video's width and height set the size of the clips. When the workflow runs, the video is cropped to that shape and resized to that size. Nothing is stretched.
+
+- The preview shows what will be cropped: the kept part has a dashed outline and the rest is darkened.
+- **Snap to the video's aspect ratio** (under the preview) sets Geiru Reference To Video to the size nearest your video's shape, keeping its megapixels.
+- The size row has two modes. **MP**: set the megapixels, and the width and height follow. **custom**: set the width and height yourself.
+- If the width and height are wired from plain number nodes, the button and the boxes change those nodes. If they come from a node that can't be set (a math node), the button shows the aspect ratio and the size to type in by hand.
+
+Without Geiru Reference To Video, the node sizes the clips itself (inside H3's standard picture area by default).
+
+## Mask (◐ Mask)
+The mask is built from layers, newest on top. **Add** puts a layer's area into the mask, **Cut** takes it out of the layers below.
+
+- **Auto Mask:** click what you want masked (a green dot), right-click what to leave out (a red dot), or type what it is, then press **Run Auto**. It uses SAM 3.1 through ComfyUI's own SAM 3 nodes, one clip at a time, and carries the mask from clip to clip.
+  - **Run on:** Whole video, This clip, or From here to the end. A partial run only changes the clips that run. The clips under the timeline show which ones those are.
+  - **resize longest to** shrinks the video before SAM looks at it. The mask is still saved at full size.
+  - While it runs the button is a **Stop** button.
+- **Ellipse, rectangle and polygon** shapes, with keyframes.
+- **Brush** to paint or erase.
+- **Upload alpha mask:** a black-and-white mask video made in another program. Press **Export base video** first and draw your mask on that file, so it lines up.
+- **grow** widens the mask, **feather** softens its edge, **fill holes** closes gaps inside it, **invert** flips it.
+- **mask fill** is the colour that covers the masked area in the `masked_video` output.
+- **Use this mask** saves it onto the video. The main node then shows the mask on the preview (red, with the grown part in green) and on the timeline.
+
+Undo and Redo are buttons. The editor doesn't use Ctrl+Z, because that belongs to ComfyUI.
+
+## Inputs
+
+| Input | What it's for |
+|---|---|
+| shot_number (optional) | Which shot's clip to give out. Leave it empty to use the Geiru Shot Counter. |
+| clip_frames (optional) | The clip length in frames, wired from the same number as your video length. |
+| context_overlap (optional) | The overlap in frames, wired from the same number as Geiru Context's head frames. |
+
+## Outputs
+
+| Output | What it is | Connect to |
+|---|---|---|
+| video | This shot's clip, clean, with its sound, at 24 fps | Geiru Media Loader's `video splitter` input, or anything that takes VIDEO |
+| masked_video | The same clip with the masked area filled with the mask fill colour | Geiru Media Loader's `video splitter` input, when the reference shouldn't show what is being replaced |
+| frame_count | The clip's length in frames | The length input of your video latent node |
+| av_latent | The clip as an H3 audio-video latent. The masked area is re-made, the rest is kept | Geiru Reference To Video's `video splitter` input |
+| mask | The area the sampler re-makes | Anything that takes MASK |
+
+The video VAE and audio VAE are picked on the node. A clip with no mask keeps its whole picture.
+
+**Bypass:** tick Bypass to switch the node off. It sends nothing, so Geiru Reference To Video uses its own latent.
+
+---
+
+# Geiru Clip Combiner
+
+Joins your finished shot videos back into one video. It's a panel with buttons, no inputs or outputs. It moved here from the Geiru Context Suite in 1.4.0 because it's a better fit for the Cutting Room. Workflows that already have the node keep working.
+
+It's based on my [Seamless Video Combiner](https://github.com/roycho87/workflows/tree/main/workflows/seamless_video_combiner) workflow and uses the same join math.
+
+If you're going to join your clips with this node or the Seamless Video Combiner, it's better not to use Geiru Context Trim: they need the overlap frames to make the joins, and Trim cuts them off.
+
+1. Pick a folder inside your output folder (the list is searchable, newest first, and looks for new folders each time you open it) and press **Load folder**, or **Load clips** to pick single clips from thumbnails (hover to play them with sound). You can also drop clips onto the clip bar.
+2. Put the clips in order on the clip bar, or switch some off. **Clear** empties the clip bar (nothing is deleted from disk).
+3. Watch the preview (▶ / ■, frame step, 1× to 3× speed, loop). The two-lane timeline shows the overlaps and joins, and you can drag the join lines.
+4. Drag the yellow brackets to save only part of it.
+5. Press **Combine**. The video is saved as `combined_00001.mp4` and so on.
+
+Only clips with both picture and sound are listed. Each clip's real length is read from the file, so clips don't need to be the same length.
+
+| Mode | What it does |
+|---|---|
+| Overlap | The next clip starts at its join frame. The clip before it loses (overlap − join) frames off its end. |
+| Trim only odds | Odd clips lose the overlap at both ends, even clips stay whole. Going into an odd clip, the sound blend finishes 50 ms before the cut. |
+| End to end | Nothing is cut. |
+
+The sound is blended for 40 ms at every seam and stays the same length as the picture. **Advanced** has the codec (h264 / h265), CRF, preset and pixel format.
+
+It only reads from and saves to ComfyUI's output folder. Clips you drop on the bar are copied into `output/clip_combiner_uploads/`.
+
+Needs ffmpeg (on your system, or from the `imageio-ffmpeg` package).
+
+---
+
 ## Example workflow: Geiru Christmas Special
 [`example_workflows/Geiru_Christmas_Special.json`](example_workflows/Geiru_Christmas_Special.json) makes a music video from one long song, shot by shot: the Audio Splitter gives each shot its piece of the song, Geiru Context carries each shot into the next with degradation protection, and the Clip Combiner joins the clips at the end. The notes in the workflow explain each node, how to run the chain and how to join the clips.
 
@@ -233,6 +341,14 @@ Runs Whisper on the full audio and on each clip by itself. It runs in the backgr
 - **[Trent](https://github.com/TrentHunter82/TrentNodes)**: Transcribe is built in from TrentNodes' Whisper code (MIT).
 - **[christian-byrne](https://github.com/christian-byrne/audio-separation-nodes-comfyui)**: Separate runs Demucs (by Meta, MIT) the way his audio separation nodes do.
 - **[Adudeguyman](https://github.com/Adudeguyman/ComfyUI-Fantastic-MiniMaxH3-PromptBuilder)**: the Audio Splitter's file loader ideas come from Fantastic MiniMax H3 Prompt Builder.
+
+**Geiru Video Splitter**
+- **[Adudeguyman](https://github.com/Adudeguyman/ComfyUI-Fantastic-MiniMaxH3-PromptBuilder)**: the trim, crop and mask editor, the layer mask, Auto Mask and the latent mask are from Fantastic MiniMax H3 Prompt Builder (MIT).
+- **SAM 3.1** by Meta does the Auto Mask, through ComfyUI's own SAM 3 nodes. Its weights come under the [SAM License](https://github.com/facebookresearch/sam3/blob/main/LICENSE).
+
+**Geiru Clip Combiner**
+- **[Nekodificador](https://github.com/Nekodificador/ComfyUI-NKD-Preview-Tools)**: the two-lane timeline follows his NKD Timeline and Video Viewer (GPL-3.0).
+- **[NikoDemon80](https://github.com/NikoDemon80/ComfyUI-H3-Motion-Context)**: the clip bar follows his Video Oasis Viewer.
 
 Made by roycho87 with Claude.
 

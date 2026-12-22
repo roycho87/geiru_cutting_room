@@ -654,7 +654,7 @@ function build(node) {
     wRow("overlap", ovWrap, "overlap_frames: frames each clip shares with the clip before it."),
     wRow("split_name", inName, "Folder name for the clips."),
     wRow("clips", (() => { const w = el("span"); w.style.cssText = "display:flex;align-items:center;gap:4px;"; w.append(nLabel, nPad); return w; })(), "How many clips the file makes at this clip length and overlap."));
-  const vaeRow = wRow("audio_vae", inVae, "The H3 audio VAE, loaded inside the node for the audio_latent output. none = only the audio output works.");
+  const vaeRow = wRow("audio_vae", inVae, "The H3 audio VAE, loaded inside the node for the audio_latent output (wire that into Geiru Reference To Video's audio splitter input). none = only the audio output works.");
 
   // --- main buttons
   const btn = (t, tip, cls) => { const b = el("button", "gas-b" + (cls ? " " + cls : ""), t); b.title = tip; return b; };
@@ -901,6 +901,13 @@ function build(node) {
   const tlPn = el("div", "gas-pn");
   const tl = el("div", "gas-tl");
   const cv = el("canvas", "tl"); cv.width = 800; cv.height = 276;
+  // the timeline is drawn to fit its width on screen; when that width changes without the node being dragged
+  // (a workflow loading, the tab opening, the zoom changing) it is drawn again, so it never shows stretched
+  if (typeof ResizeObserver !== "undefined") {
+    let rq = 0;
+    const ro = new ResizeObserver(() => { cancelAnimationFrame(rq); rq = requestAnimationFrame(() => { if (node._gas) paint(node); }); });
+    ro.observe(cv); ro.observe(ec);
+  }
   tl.append(cv);
   const tlRow = el("div", "gas-row"); tlRow.style.marginTop = "4px";
   const bPlay = btn("▶ Play all", "Play the whole file. Click a pink box to play one clip; drag across the waveform to scrub.", "sm");
@@ -913,13 +920,13 @@ function build(node) {
 
   // --- bypass switch: the node does nothing, the latent passes straight through, and the panel greys out
   const byRow = el("label", "gas-by"); const byBox = el("input"); byBox.type = "checkbox";
-  byRow.title = "On: the node does nothing. The latent passes straight through, audio is silence and text is empty.";
+  byRow.title = "On: the node does nothing. No audio latent is sent out (Geiru Reference To Video then leaves the sound alone), audio is silence and text is empty.";
   const byNote = el("span", "gas-gl", "");
   byRow.append(byBox, el("span", null, "Bypass"), byNote);
   const body = el("div", "gas-body"); body.append(mainView, edView, tlPn, trPn);
   g.syncBypass = () => { const on = !!W(node, "bypass")?.value; byBox.checked = on; body.classList.toggle("off", on);
-    byNote.textContent = on ? "bypassed: the latent passes straight through, nothing is added" : ""; if (on) stop(node); };
-  byBox.onchange = () => { const w = W(node, "bypass"); if (w) w.value = byBox.checked; g.syncBypass(); node.setDirtyCanvas?.(true, true); };
+    byNote.textContent = on ? "bypassed: no audio latent is sent out" : ""; if (on) stop(node); };
+  byBox.onchange = () => { const w = W(node, "bypass"); if (w) w.value = byBox.checked; g.syncBypass(); node.setDirtyCanvas?.(true, true); reload(node, true); };   // on: let the audio go; off: load it again
   root.append(credit, byRow, body, msg); g.trPn = trPn;
   swallow(root);
   Object.assign(g, { root, mainView, edView, tlPn, mainFile, pickIn, tSel, sWhat, inSec, inOv, inN, inName, inVae, secLabel, nLabel, vcInputs,
@@ -1043,8 +1050,17 @@ function build(node) {
   g.X = X;
   const laneAt = (y) => (y < RH ? -1 : Math.floor((y - RH) / LH));
   const pushUndo = () => { const s = stacks(); s.u.push(JSON.stringify(g.E)); if (s.u.length > 80) s.u.shift(); s.r = []; };
+  // Outside the editor an edited song is not held twice: the original is let go and only its facts are kept (a
+  // "ghost": length and format, no sound). The finished mix (g.buf) is what the main screen draws and plays.
+  // Anything that needs the original's sound (the editor, saving the mix) loads it again first.
+  const ghost = (b) => ({ ghost: true, duration: b.duration, sampleRate: b.sampleRate, numberOfChannels: b.numberOfChannels, length: b.length });
+  g.realSrc = async () => { if (g.src?.ghost && g.srcRel) { const rel = g.srcRel, b = await decodeRel(rel); if (g.srcRel === rel && g.src?.ghost) g.src = b; } };
   const rerender = () => {
     if (!g.src) return;
+    if (g.src.ghost) {                           // the original was let go: load it, then mix
+      if (!g.loading) { g.loading = true; g.realSrc().catch((e) => say(e.message)).finally(() => { g.loading = false; if (g.src && !g.src.ghost) rerender(); }); }
+      return;
+    }
     if (missingBufs().length) {                  // a file was let go (Undo, Unconvert, reopening the editor): load it, then mix
       if (!g.loading) { g.loading = true; loadBufs().finally(() => { g.loading = false; rerender(); }); }
       return;
@@ -1054,7 +1070,10 @@ function build(node) {
     g.mainBuf = E.tracks[0]?.folder ? null                 // a separated Main isn't played or drawn: no need to mix it (saves a whole copy of the song)
       : plain ? g.src : (E.blocks.length || !audible(E, 0) ? renderEdit(E, g.src, g.blockBufs, true) : g.buf);
     freeBufs();
-    if (g.view !== "edit") { g.blockBufs.clear(); g.mainBuf = null; }   // outside the editor only the finished mix is kept
+    if (g.view !== "edit") {                     // outside the editor only the finished mix is kept
+      g.blockBufs.clear(); g.mainBuf = null;
+      if (g.buf !== g.src && !g.committing) g.src = ghost(g.src);
+    }
     g.ph = Math.min(g.ph, T()); g.v1 = Math.min(Math.max(g.v1, g.v0 + 0.3), Math.max(T(), 0.3)); g.v0 = Math.max(0, Math.min(g.v0, g.v1 - 0.3));
     g.dirty = true; paint(node);
   };
@@ -1466,6 +1485,7 @@ function build(node) {
   eov.addEventListener("pointermove", (e) => { if (ovd) ovGo(e); });
   eov.addEventListener("pointerup", () => { ovd = false; });
   bEdit.onclick = async () => { if (!g.src) { say("Load or record audio first."); return; }
+    if (g.src.ghost) { say("Loading the audio…"); try { await g.realSrc(); } catch (e) { say(e.message); return; } say(""); }
     if (missingBufs().length) { say("Loading the clips…"); await loadBufs(); say(""); }
     g.v0 = 0; g.v1 = T(); g.sel = null; setView(node, "edit"); g.syncLat(); rerender(); edView.focus(); };
   // --- saved edit sessions: Save edit / Load edit
@@ -1560,7 +1580,8 @@ function build(node) {
     } catch { }
   };
   bDone.onclick = async () => { stop(node); bDone.disabled = true; await commitEdit(node); if (g.tab === "lat") toView("aud"); g.autoSave(); bDone.disabled = false; g.split = false; openSide(false); closeSess(); setView(node, "main");
-    g.blockBufs.clear(); g.mainBuf = null; g.capsFor = null; };     // the main screen only needs the finished mix: the clips load again when Edit is opened
+    g.blockBufs.clear(); g.mainBuf = null; g.capsFor = null;
+    if (g.src && !g.src.ghost && g.buf && g.buf !== g.src) g.src = ghost(g.src); };     // the main screen only needs the finished mix: the clips load again when Edit is opened
 
   // --- voice changer sidebar
   const openSide = (on) => {
@@ -1723,6 +1744,11 @@ function setView(node, v) {
 async function commitEdit(node) {
   const g = node._gas, rel = baseRel(node);
   if (!g.src || !rel) { setEditState(node, {}); return; }
+  if (g.src.ghost) await g.realSrc();               // the mix is made from the original's sound
+  g.committing = true;                              // (kept until the mix is saved, even if the screen changes meanwhile)
+  try { await commitEditBody(node, g, rel); } finally { g.committing = false; if (g.view !== "edit") g.rerender?.(); }
+}
+async function commitEditBody(node, g, rel) {
   await g.loadBufs?.();                             // the mix needs every clip's file: load any that were let go
   const E = g.tab === "lat" ? g.EA : g.E, Lt = g.tab === "lat" ? g.E : g.LE;
   const pack = (b) => { const { rel: r, pos, off, len, fin, fout, dur, tr, gain, mute, sine, unconv } = b; return { rel: r, pos, off, len, fin, fout, dur, tr, ...(gain ? { gain } : {}), ...(mute ? { mute } : {}), ...(sine ? { sine } : {}), ...(unconv ? { unconv } : {}) }; };
@@ -1837,6 +1863,11 @@ function paintFiles(node) {
 async function reload(node, force) {
   const g = node._gas, rel = baseRel(node);
   if (!rel) { g.src = null; g.srcRel = null; g.buf = null; g.mainBuf = null; g.E = freshEdit(1); g.LE = null; g.tab = "aud"; g.syncLat?.(); }
+  else if (W(node, "bypass")?.value && g.view !== "edit" && !g.dirty) {
+    // bypassed: the node does nothing, so the decoded audio isn't kept in memory (about 23 MB a minute).
+    // The file and the edit stay saved on the node; switching Bypass off loads them again.
+    if (g.src || g.buf) { stop(node); g.src = null; g.srcRel = null; g.buf = null; g.mainBuf = null; g.blockBufs?.clear?.(); g.say?.("Bypassed: the audio is not kept in memory. Switch Bypass off to load it again."); }
+  }
   else if (force || rel !== g.srcRel) {
     try {
       g.src = await decodeRel(rel); g.srcRel = rel;
@@ -2098,7 +2129,13 @@ app.registerExtension({
   name: "geiru.audio_splitter",
   async beforeRegisterNodeDef(nodeType, nodeData) {
     if (nodeData.name !== NODE) return;
-    const optLabels = (n) => { for (const k of ["shot_number", "latent", "clip_frames", "context_overlap"]) { const i = n.inputs?.find((x) => x.name === k); if (i) i.label = k + " (optional)"; } };
+    const optLabels = (n) => {
+      for (const k of ["shot_number", "clip_frames", "context_overlap"]) { const i = n.inputs?.find((x) => x.name === k); if (i) i.label = k + " (optional)"; }
+      const old = n.inputs?.findIndex((x) => x.name === "latent");     // a node saved before the latent input was removed still carries its socket
+      if (old != null && old >= 0) { try { n.removeInput(old); } catch { /* it stays; nothing reads it */ } }
+      const oldOut = n.outputs?.findIndex((x) => x.name === "latent");
+      if (oldOut != null && oldOut >= 0) { try { n.removeOutput(oldOut); } catch { /* it stays; nothing comes out of it */ } }
+    };
     const onCreated = nodeType.prototype.onNodeCreated;
     nodeType.prototype.onNodeCreated = function () {
       const r = onCreated?.apply(this, arguments);

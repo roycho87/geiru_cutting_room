@@ -98,6 +98,48 @@ app.registerExtension({
       const r = created?.apply(this, arguments);
       this.color = TITLE_PINK;
       this.bgcolor = BODY_PINK;
+      // the two optional inputs the splitters plug into say which splitter they are for
+      const SPLIT = { av_latent: "video splitter (optional)", audio_latent: "audio splitter (optional)" };
+      const relabel = () => { for (const i of this.inputs ?? []) if (SPLIT[i.name] && i.label !== SPLIT[i.name]) i.label = SPLIT[i.name]; };
+      relabel();
+      // sound source: a splitter can only be picked while it is connected; "sampled sound" is always there
+      const GEN = "sampled sound", SRC = { audio_latent: "audio splitter", av_latent: "video splitter" };
+      // wired in AND sending something: a splitter that is bypassed (its own Bypass switch, or ComfyUI's bypass / mute)
+      // sends nothing, so it can't be picked
+      const wired = (name) => {
+        const inp = (this.inputs ?? []).find((i) => i.name === name); if (!inp || inp.link == null) return false;
+        const g = this.graph || app.graph, link = g?.links?.[inp.link], src = link ? g.getNodeById?.(link.origin_id) : null;
+        if (!src) return true;
+        if (src.mode === 2 || src.mode === 4) return false;
+        return !src.widgets?.find((w) => w.name === "bypass")?.value;
+      };
+      const syncSound = (justWired) => {
+        const w = this.widgets?.find((x) => x.name === "sound_source"); if (!w) return;
+        const values = [GEN, ...Object.keys(SRC).filter(wired).map((k) => SRC[k])];
+        w.options = w.options || {}; w.options.values = values;
+        let v = w.value;
+        if (justWired === "audio_latent" && wired("audio_latent")) v = SRC.audio_latent;   // wiring the audio splitter in picks it
+        w.title = "";
+        if (!values.includes(v)) v = GEN;                                                   // unplugged (or an old "new sound")
+        // no splitter wired: there is nothing to choose, so the dropdown is greyed out and can't be opened
+        const off = values.length < 2;
+        if (!!w.disabled !== off) { w.disabled = off; w.computedDisabled = off; this.setDirtyCanvas?.(true, true); }
+        if (v !== w.value) { w.value = v; w.callback?.(v); this.setDirtyCanvas?.(true, true); }
+      };
+      const configured = this.onConfigure;
+      this.onConfigure = function () { const out = configured?.apply(this, arguments); relabel(); setTimeout(() => syncSound(), 0); return out; };
+      const changed = this.onConnectionsChange;
+      this.onConnectionsChange = function (type, index, isConnected) {
+        const out = changed?.apply(this, arguments);
+        const name = type === 1 ? this.inputs?.[index]?.name : null;        // 1 = an input
+        if (name && SRC[name]) setTimeout(() => syncSound(isConnected ? name : null), 0);
+        return out;
+      };
+      setTimeout(() => syncSound(), 0);
+      // a Bypass switch being flipped sends no event, so the dropdown is checked a few times a second
+      const node = this, watch = window.setInterval(() => { if (node.graph) syncSound(); }, 700);
+      const gone = this.onRemoved;
+      this.onRemoved = function () { window.clearInterval(watch); return gone?.apply(this, arguments); };
       setTimeout(() => { if (!this._geiruInfo) { this._geiruInfo = true; infoBox(this, which); } }, 0);
       return r;
     };

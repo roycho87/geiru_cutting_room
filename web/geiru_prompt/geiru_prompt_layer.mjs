@@ -23,6 +23,20 @@ const CSS = `
   padding:5px 9px;font:inherit;cursor:pointer}
 .gpx-panel button:hover{border-color:#e06a9c}
 .gpx-panel button:disabled{opacity:.4;cursor:default}
+.gpx-files{display:flex;gap:6px;align-items:center;margin-left:auto}
+.gpx-dlg-back{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:10000;display:flex;align-items:center;justify-content:center}
+.gpx-dlg{background:#0b0a0b;border:1px solid #c2407a;border-radius:10px;padding:14px 16px;min-width:340px;max-width:520px;color:#eee;
+  font:13px/1.4 system-ui,sans-serif;display:flex;flex-direction:column;gap:10px;box-shadow:0 10px 40px rgba(0,0,0,.6)}
+.gpx-dlg h4{margin:0;font-size:14px;color:#fff}
+.gpx-dlg .gpx-dlg-row{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}
+.gpx-dlg button{border:1px solid #5a2a3c;background:#151214;color:#eee;border-radius:7px;padding:6px 11px;font:inherit;cursor:pointer}
+.gpx-dlg button:hover{border-color:#e06a9c}
+.gpx-dlg button.main{background:#c2407a;border-color:#e06a9c;color:#fff}
+.gpx-dlg input{border:1px solid #5a2a3c;background:#151214;color:#fff;border-radius:7px;padding:6px 8px;font:inherit}
+.gpx-dlg .gpx-dlg-list{display:flex;flex-direction:column;gap:4px;max-height:300px;overflow:auto}
+.gpx-dlg .gpx-dlg-item{padding:6px 9px;border:1px solid #33222a;border-radius:6px;cursor:pointer}
+.gpx-dlg .gpx-dlg-item:hover{border-color:#e06a9c;background:#1a1216}
+.gpx-dlg .gpx-dlg-note{color:#999;font-size:12px}
 .gpx-status{color:var(--gpide-muted,#999);font-size:12px;min-height:15px}
 .gpx-status b{color:#fff;font-weight:600}
 .gpx-warn{color:#f0b35a;font-size:12px;display:flex;gap:8px;align-items:center}
@@ -168,7 +182,7 @@ function fuseWeights(method, length, overlap, first, last) {
 }
 
 export function installGeiruLayer(ctx) {
-    const {app, node, root, head, toolbar, promptWidget, redoButton, hidePromptWidget} = ctx;
+    const {app, api, node, root, head, toolbar, promptWidget, redoButton, hidePromptWidget} = ctx;
     injectCss();
 
     const stateWidget = widget(node, STATE_WIDGET);
@@ -208,6 +222,7 @@ export function installGeiruLayer(ctx) {
             const mc = parseInt(parsed.windows?.manual?.context, 10), mo = parseInt(parsed.windows?.manual?.overlap, 10);
             if (mc > 0) next.windows.manual.context = mc;
             if (mo >= 0) next.windows.manual.overlap = mo;
+            if (parsed.saved && typeof parsed.saved === "object" && parsed.saved.hash) next.saved = {name: String(parsed.saved.name || ""), hash: String(parsed.saved.hash)};
         }
         S = next;
         // a prompt typed before this node kept any state belongs to what is being viewed
@@ -441,12 +456,229 @@ export function installGeiruLayer(ctx) {
     modeSelect.addEventListener("change", () => setMode(modeSelect.value));
     const status = el("span", "gpx-status");
     const setHost = el("span", "gpx-row");
-    setHost.style.marginLeft = "auto";
-    modeRow.append(modeSelect, status, setHost);
+    const fileHost = el("span", "gpx-files");
+    fileHost.append(
+        ctx.button("↺ Reset", "Back to clip 1 (or window 1): the later ones are removed and the chain goes to clip 1. Clip 1 stays. It offers to save first when there are unsaved changes.", () => resetChain()),
+        ctx.button("Save", "Save every clip and window prompt, with their media links, as one .txt file in output/geiru_prompts.", () => saveChain()),
+        ctx.button("Load", "Load a saved prompt chain (.txt) back into the node: every clip and window, with their media links.", () => loadChain()));
+    modeRow.style.flexWrap = "wrap";
+    modeRow.append(modeSelect, status, fileHost, setHost);
     const body = el("div", "gpx-panel");
     const warn = el("div", "gpx-warn");
     panel.append(modeRow, body, warn);
     head.after(panel);
+
+
+    // ---- Save / Load / Reset: the whole chain as a plain .txt file in output/geiru_prompts ----
+    const ROUTE = "/geiru_prompt";
+    const WORD = {motion:"Clip", windows:"Window"};
+    function numbered(obj) {
+        return Object.keys(obj ?? {}).map((k) => parseInt(k, 10)).filter((n) => n > 0).sort((a, b) => a - b);
+    }
+    // the file: readable text. "=== Clip 3 ===" starts a clip; an optional "media:" line under it holds that
+    // clip's media links (one line of code); everything after is the prompt.
+    function chainText() {
+        keepCurrentText();
+        const media = loaderNode()?._geiruMedia;
+        const out = ["Geiru Prompt chain 1", `mode: ${S.mode === "motion" ? "Motion Context" : "Context Windows"}`, ""];
+        for (const mode of ["motion", "windows"]) {
+            const texts = mode === "motion" ? S.motion.clips : S.windows.prompts;
+            const sets = media?.setsOf?.(mode) ?? {};
+            const all = [...new Set([...numbered(texts).filter((n) => String(texts[String(n)] ?? "").trim()), ...numbered(sets)])].sort((a, b) => a - b);
+            for (const n of all) {
+                out.push(`=== ${WORD[mode]} ${n} ===`);
+                if (Array.isArray(sets[String(n)])) out.push("media: " + JSON.stringify(sets[String(n)]));
+                out.push(String(texts[String(n)] ?? "").replace(/\r\n?/g, "\n").replace(/^(=== (?:Clip|Window) \d+ ===)$/gm, " $1").trim(), "");
+            }
+        }
+        return out.join("\n");
+    }
+    function parseChain(text) {
+        const got = {mode:null, motion:{}, windows:{}, media:{motion:{}, windows:{}}, anyMedia:false, count:0};
+        const lines = String(text ?? "").replace(/\r\n?/g, "\n").split("\n");
+        let cur = null, buf = [], first = true;
+        const close = () => {
+            if (!cur) return;
+            const body = buf.join("\n").trim();
+            if (body) got[cur.mode][String(cur.n)] = body;
+            got.count++;
+        };
+        for (const line of lines) {
+            const head = /^=== (Clip|Window) (\d+) ===\s*$/.exec(line);
+            if (head) { close(); cur = {mode: head[1] === "Clip" ? "motion" : "windows", n: parseInt(head[2], 10)}; buf = []; first = true; continue; }
+            if (!cur) {
+                const m = /^mode:\s*(.+)$/i.exec(line.trim());
+                if (m) got.mode = /motion/i.test(m[1]) ? "motion" : "windows";
+                continue;
+            }
+            if (first && /^media:\s*\[/.test(line)) {
+                try {
+                    const list = JSON.parse(line.replace(/^media:\s*/, ""));
+                    if (Array.isArray(list)) { got.media[cur.mode][String(cur.n)] = list; got.anyMedia = true; }
+                } catch (e) { /* a broken media line is skipped; the prompt still loads */ }
+                first = false;
+                continue;
+            }
+            first = false;
+            buf.push(line);
+        }
+        close();
+        return got;
+    }
+    function hashOf(text) {
+        let h = 5381;
+        for (let i = 0; i < text.length; i++) h = ((h << 5) + h + text.charCodeAt(i)) | 0;
+        return String(h >>> 0) + ":" + text.length;
+    }
+    // what the file holds, without the line that says which mode is showing (switching modes is not a change)
+    function contentHash() { return hashOf(chainText().split("\n").filter((l) => !/^mode:/.test(l)).join("\n")); }
+    function unchangedSinceSave() { return !!S.saved?.hash && S.saved.hash === contentHash(); }
+
+    function dialog(title, build) {
+        return new Promise((resolve) => {
+            const back = el("div", "gpx-dlg-back"), box = el("div", "gpx-dlg");
+            const done = (value) => { back.remove(); document.removeEventListener("keydown", onKey, true); resolve(value); };
+            const onKey = (e) => { if (e.key === "Escape") { e.stopPropagation(); done(null); } };
+            document.addEventListener("keydown", onKey, true);
+            back.addEventListener("pointerdown", (e) => { if (e.target === back) done(null); });
+            box.append(el("h4", "", title));
+            build(box, done);
+            back.append(box);
+            document.body.append(back);
+        });
+    }
+    function dlgButton(label, action, main = false) {
+        const b = el("button", main ? "main" : "", label);
+        b.addEventListener("click", action);
+        return b;
+    }
+    async function askName(title, start) {
+        return dialog(title, (box, done) => {
+            const input = el("input"); input.type = "text"; input.value = start || ""; input.placeholder = "file name";
+            const go = () => { const v = input.value.trim(); if (v) done(v); };
+            input.addEventListener("keydown", (e) => { e.stopPropagation(); if (e.key === "Enter") go(); });
+            const row = el("div", "gpx-dlg-row");
+            row.append(dlgButton("Cancel", () => done(null)), dlgButton("Save", go, true));
+            box.append(input, el("div", "gpx-dlg-note", "Saved as a .txt file in output/geiru_prompts. You can open and edit it in any text editor."), row);
+            setTimeout(() => { input.focus(); input.select(); }, 0);
+        });
+    }
+    function say(text) { fileNote = text; fileNoteAt = Date.now(); render(); }
+    async function saveChain() {
+        const name = await askName("Save this prompt chain", S.saved?.name || "chain");
+        if (!name) return false;
+        const text = chainText();
+        const post = async (overwrite) => (await api.fetchApi(`${ROUTE}/chain_save`, {method:"POST", headers:{"Content-Type":"application/json"},
+            body: JSON.stringify({name, text, overwrite})})).json();
+        try {
+            let r = await post(false);
+            if (r.exists) {
+                const yes = await dialog(`"${r.name}.txt" is already there`, (box, done) => {
+                    const row = el("div", "gpx-dlg-row");
+                    row.append(dlgButton("Cancel", () => done(false)), dlgButton("Replace it", () => done(true), true));
+                    box.append(el("div", "", "Replace the saved file with what is on the node now?"), row);
+                });
+                if (!yes) return false;
+                r = await post(true);
+            }
+            if (!r.ok) { say(r.error || "The file could not be saved."); return false; }
+            S.saved = {name: r.name, hash: contentHash()};
+            writeState();
+            say(`Saved ${r.name}.txt`);
+            return true;
+        } catch (e) { say("The file could not be saved: " + (e?.message || e)); return false; }
+    }
+    function hasWork() {
+        const real = (o) => numbered(o).filter((n) => String(o[String(n)] ?? "").trim()).length;
+        return real(S.motion.clips) + real(S.windows.prompts) > 0;
+    }
+    async function loadChain() {
+        let files = [];
+        try { files = (await (await api.fetchApi(`${ROUTE}/chains`)).json()).files || []; } catch (e) { say("The saved chains could not be listed."); return; }
+        const name = await dialog("Load a saved prompt chain", (box, done) => {
+            const list = el("div", "gpx-dlg-list");
+            if (!files.length) list.append(el("div", "gpx-dlg-note", "Nothing saved yet. Save writes .txt files into output/geiru_prompts."));
+            for (const f of files) { const it = el("div", "gpx-dlg-item", f + ".txt"); it.addEventListener("click", () => done(f)); list.append(it); }
+            const row = el("div", "gpx-dlg-row"); row.append(dlgButton("Cancel", () => done(null)));
+            box.append(list, row);
+        });
+        if (!name) return;
+        keepCurrentText();
+        if (hasWork() && !unchangedSinceSave()) {
+            const yes = await dialog("Replace what is on the node?", (box, done) => {
+                const row = el("div", "gpx-dlg-row");
+                row.append(dlgButton("Cancel", () => done(false)), dlgButton(`Load ${name}.txt`, () => done(true), true));
+                box.append(el("div", "", "The node has prompts that were changed since the last save. Loading replaces every clip and window prompt, and their media links."), row);
+            });
+            if (!yes) return;
+        }
+        let got;
+        try {
+            const r = await (await api.fetchApi(`${ROUTE}/chain_load?name=${encodeURIComponent(name)}`)).json();
+            if (r.error) { say(r.error); return; }
+            got = parseChain(r.text);
+        } catch (e) { say("The file could not be read."); return; }
+        if (!got.count) { say(`${name}.txt has no "=== Clip 1 ===" parts, so nothing was loaded.`); return; }
+        S.motion.clips = got.motion; S.windows.prompts = got.windows;
+        S.motion.view = 1; S.windows.view = 1;
+        if (got.mode) S.mode = got.mode;
+        const media = loaderNode()?._geiruMedia;
+        if (media?.replaceSets) media.replaceSets(got.media);
+        writeState();
+        showText(slots()[viewKey()] ?? "");
+        S.saved = {name, hash: contentHash()};
+        writeState();
+        lastSig = "";
+        const nc = numbered(got.motion).length, nw = numbered(got.windows).length;
+        say(`Loaded ${name}.txt: ${nc} clip${nc === 1 ? "" : "s"}, ${nw} window${nw === 1 ? "" : "s"}` +
+            (got.anyMedia && !media?.replaceSets ? ". Its media links were skipped: no Geiru Media Loader in this workflow." : "") +
+            (S.mode === "motion" ? ". The chain was not moved; use Reset or Set chain." : ""));
+        refreshReferences();
+    }
+    // Reset: back to clip 1 (or window 1). Clip 1's prompt and media stay; the later ones are removed; the chain goes to clip 1.
+    function resetLoses() {
+        const texts = slots(), mode = S.mode;
+        const laterText = numbered(texts).some((n) => n > 1 && String(texts[String(n)] ?? "").trim());
+        const laterMedia = numbered(loaderNode()?._geiruMedia?.setsOf?.(mode) ?? {}).some((n) => n > 1);
+        return laterText || laterMedia;
+    }
+    function doReset() {
+        keepCurrentText();
+        const mode = S.mode, texts = slots();
+        const first = String(texts["1"] ?? "");
+        for (const k of Object.keys(texts)) delete texts[k];
+        if (first) texts["1"] = first;
+        if (mode === "motion") S.motion.view = 1; else S.windows.view = 1;
+        loaderNode()?._geiruMedia?.keepFirst?.(mode);
+        let note = mode === "motion" ? "Reset to clip 1." : "Reset to window 1.";
+        if (mode === "motion") {
+            if (chainWired() || isWired(node, "clip_index")) note = "Clips cleared back to clip 1. The clip index is wired, so set it to 1 on the node the wire comes from.";
+            else if (setChain(1)) { lastChain = 1; note = "Reset to clip 1: Save Latent is on 1, Load Latent on 0."; }
+            else note = "Clips cleared back to clip 1. No Save Latent was found, so the chain was not moved.";
+        }
+        writeState();
+        showText(first);
+        lastSig = "";
+        say(note);
+        refreshReferences();
+    }
+    async function resetChain() {
+        keepCurrentText();
+        // what is left after a reset of a saved chain is still in that file, so it does not count as an unsaved change
+        const settle = () => { if (S.saved?.hash) { S.saved.hash = contentHash(); writeState(); } };
+        if (unchangedSinceSave()) { doReset(); settle(); return; }               // it was just saved: reset straight away
+        if (!resetLoses()) { doReset(); return; }                                 // nothing after clip 1: nothing to lose
+        const what = S.mode === "motion" ? "clip" : "window";
+        const pick = await dialog(`Reset to ${what} 1?`, (box, done) => {
+            const row = el("div", "gpx-dlg-row");
+            row.append(dlgButton("Cancel", () => done(null)), dlgButton("Reset without saving", () => done("reset")), dlgButton("Save and reset", () => done("save"), true));
+            box.append(el("div", "", `This removes every ${what} after ${what} 1, with its prompt and media links` +
+                (S.mode === "motion" ? ", and sets the chain back to clip 1." : ".") + ` ${what === "clip" ? "Clip" : "Window"} 1 stays. They have not been saved since the last change.`), row);
+        });
+        if (pick === "save") { if (await saveChain()) { doReset(); settle(); } }
+        else if (pick === "reset") doReset();
+    }
+    let fileNote = "", fileNoteAt = 0;
 
     let strip = null, nav = null;
     function fitNav() {
@@ -732,6 +964,7 @@ export function installGeiruLayer(ctx) {
     function render() {
         modeSelect.value = S.mode;
         if (S.mode === "motion") renderMotion(); else renderWindows();
+        if (fileNote && Date.now() - fileNoteAt < 12000) warn.prepend(Object.assign(el("span", ""), {textContent: fileNote, style: "color:#F4C0D1"}));
         renderSig = signature();
     }
 

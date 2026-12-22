@@ -2338,10 +2338,10 @@
    "outputs": [],
    "title": "DOWNLOAD LINKS",
    "widgets_values": [
-    "# \ud83d\udce6 Download Links\n\n| What | Where |\n|:--|:--|\n| **Geiru Audio Splitter** (Geiru Cutting Room) | [https://github.com/roycho87/geiru_cutting_room](https://github.com/roycho87/geiru_cutting_room) |\n| **Geiru Context Suite**: Context, Context Noise, Keystone, Keystone Attention, Shot Counter, Chain, Save / Load Latent, Context Trim, Clip Combiner | [github.com/roycho87/geiru_context_suite](https://github.com/roycho87/geiru_context_suite) |\n| **H3 Prompt IDE** | [github.com/ethanfel/ComfyUI-H3-Prompt-IDE](https://github.com/ethanfel/ComfyUI-H3-Prompt-IDE) |\n| **KJNodes** (low-VRAM and Sage attention) | [github.com/kijai/ComfyUI-KJNodes](https://github.com/kijai/ComfyUI-KJNodes) |\n| **VideoHelperSuite** (Video Combine) | [github.com/Kosinkadink/ComfyUI-VideoHelperSuite](https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite) |\n\nEverything else is built into ComfyUI. Update ComfyUI if the MiniMax H3 nodes are missing.\n"
+    "# \ud83d\udce6 Download Links\n\n| What | Where |\n|:--|:--|\n| **Geiru Audio Splitter** and **Geiru Clip Combiner** (Geiru Cutting Room) | [https://github.com/roycho87/geiru_cutting_room](https://github.com/roycho87/geiru_cutting_room) |\n| **Geiru Context Suite**: Context, Context Noise, Keystone, Keystone Attention, Shot Counter, Chain, Save / Load Latent, Context Trim | [github.com/roycho87/geiru_context_suite](https://github.com/roycho87/geiru_context_suite) |\n| **H3 Prompt IDE** | [github.com/ethanfel/ComfyUI-H3-Prompt-IDE](https://github.com/ethanfel/ComfyUI-H3-Prompt-IDE) |\n| **KJNodes** (low-VRAM and Sage attention) | [github.com/kijai/ComfyUI-KJNodes](https://github.com/kijai/ComfyUI-KJNodes) |\n| **VideoHelperSuite** (Video Combine) | [github.com/Kosinkadink/ComfyUI-VideoHelperSuite](https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite) |\n\nEverything else is built into ComfyUI. Update ComfyUI if the MiniMax H3 nodes are missing.\n"
    ],
    "widgets_values_named": {
-    "text": "# \ud83d\udce6 Download Links\n\n| What | Where |\n|:--|:--|\n| **Geiru Audio Splitter** (Geiru Cutting Room) | [https://github.com/roycho87/geiru_cutting_room](https://github.com/roycho87/geiru_cutting_room) |\n| **Geiru Context Suite**: Context, Context Noise, Keystone, Keystone Attention, Shot Counter, Chain, Save / Load Latent, Context Trim, Clip Combiner | [github.com/roycho87/geiru_context_suite](https://github.com/roycho87/geiru_context_suite) |\n| **H3 Prompt IDE** | [github.com/ethanfel/ComfyUI-H3-Prompt-IDE](https://github.com/ethanfel/ComfyUI-H3-Prompt-IDE) |\n| **KJNodes** (low-VRAM and Sage attention) | [github.com/kijai/ComfyUI-KJNodes](https://github.com/kijai/ComfyUI-KJNodes) |\n| **VideoHelperSuite** (Video Combine) | [github.com/Kosinkadink/ComfyUI-VideoHelperSuite](https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite) |\n\nEverything else is built into ComfyUI. Update ComfyUI if the MiniMax H3 nodes are missing.\n"
+    "text": "# \ud83d\udce6 Download Links\n\n| What | Where |\n|:--|:--|\n| **Geiru Audio Splitter** and **Geiru Clip Combiner** (Geiru Cutting Room) | [https://github.com/roycho87/geiru_cutting_room](https://github.com/roycho87/geiru_cutting_room) |\n| **Geiru Context Suite**: Context, Context Noise, Keystone, Keystone Attention, Shot Counter, Chain, Save / Load Latent, Context Trim | [github.com/roycho87/geiru_context_suite](https://github.com/roycho87/geiru_context_suite) |\n| **H3 Prompt IDE** | [github.com/ethanfel/ComfyUI-H3-Prompt-IDE](https://github.com/ethanfel/ComfyUI-H3-Prompt-IDE) |\n| **KJNodes** (low-VRAM and Sage attention) | [github.com/kijai/ComfyUI-KJNodes](https://github.com/kijai/ComfyUI-KJNodes) |\n| **VideoHelperSuite** (Video Combine) | [github.com/Kosinkadink/ComfyUI-VideoHelperSuite](https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite) |\n\nEverything else is built into ComfyUI. Update ComfyUI if the MiniMax H3 nodes are missing.\n"
    },
    "color": "#7a1f45",
    "bgcolor": "#2a1220"
@@ -2786,14 +2786,6 @@
      "link": null
     },
     {
-     "label": "latent (optional)",
-     "localized_name": "latent",
-     "name": "latent",
-     "shape": 7,
-     "type": "LATENT",
-     "link": null
-    },
-    {
      "label": "clip_frames (optional)",
      "localized_name": "clip_frames",
      "name": "clip_frames",
@@ -2839,12 +2831,6 @@
      "name": "text",
      "type": "STRING",
      "links": null
-    },
-    {
-     "localized_name": "latent",
-     "name": "latent",
-     "type": "LATENT",
-     "links": []
     }
    ],
    "title": "Geiru Audio Splitter",
