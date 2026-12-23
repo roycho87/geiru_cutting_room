@@ -1,0 +1,53 @@
+name: Problem report
+description: Something isn't working
+body:
+  - type: markdown
+    attributes:
+      value: |
+        fill in everything below. Issues without all necessary information could be closed.
+  - type: input
+    attributes:
+      label: which node(s)
+      placeholder: Geiru Cutting Room, Geiru Prompt, Geiru Media Loader, etc.
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: what happened
+      description: what you expected, and what you got instead
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: settings and/or workflow
+      description: drag your workflow .json file in here, or a screenshot of the node plus model, steps, loras, resolution and frame count
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: system specs
+      description: video card and VRAM, system RAM, OS, Python version, PyTorch and CUDA version, ComfyUI version. the easiest way is to paste the first lines of the ComfyUI console when it starts up, they list most of this.
+      placeholder: |
+        RTX 4090 24GB, 64GB RAM, Windows 11
+        Python 3.12.10, PyTorch 2.10 cu130, ComfyUI 0.47.0
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: example of the problem
+      description: a frame, short clip or screenshot of the output. blur or crop it if you need to
+    validations:
+      required: false
+  - type: textarea
+    attributes:
+      label: anything else
+    validations:
+      required: false
+  - type: checkboxes
+    attributes:
+      label: before you submit
+      options:
+        - label: i'm on the latest version (if you're not, update and see if that clears the issue before making an issue)
+          required: true
+        - label: I understand that issues without necessary information could be closed without a response
+          required: true
