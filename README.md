@@ -239,7 +239,7 @@ Runs Whisper on the full audio and on each clip by itself. It runs in the backgr
 
 Load one long video, trim, crop and mask it, and split it into H3-length clips. Each time ComfyUI runs, it gives out the clip for the current shot. It's the Audio Splitter's partner for video-to-video edits: mask the part of the picture MiniMax should re-make, and the rest of the picture is kept.
 
-The trim, crop and mask editor is from **[Adudeguyman](https://github.com/Adudeguyman/ComfyUI-Fantastic-MiniMaxH3-PromptBuilder)**'s Fantastic MiniMax H3 Prompt Builder.
+The trim, crop and mask editor is from **[Adudeguyman](https://github.com/Adudeguyman/ComfyUI-Fantastic-MiniMaxH3-PromptBuilder)**'s Fantastic MiniMax H3 Prompt Builder. How the mask is cleaned, grown and fitted to MiniMax H3's latent follows **[drozbay](https://github.com/drozbay/MaskVidExperiments)**'s MaskVidExperiments (Mask Cleanup and Mask To Latent Space).
 
 ## How it works
 1. Press **Load file** (or click the file row, or drop a video on it).
@@ -266,6 +266,11 @@ Without Geiru Reference To Video, the node sizes the clips itself (inside H3's s
 ## Mask (◐ Mask)
 The mask is built from layers, newest on top. **Add** puts a layer's area into the mask, **Cut** takes it out of the layers below.
 
+**Latent mask settings:** when the node runs, it does three things to the finished mask, after your layers and settings. The button under **Mask settings** opens them. The defaults suit most masks.
+1. **Clean up:** specks are removed: spots thinner than about 24 pixels, or that last less than 4 frames. If the whole mask is that small, it's kept.
+2. **Grow:** the mask grows 36 pixels, and one frame earlier and later.
+3. **Fit to 32-pixel blocks:** that's how H3 reads a mask. With the defaults, every block is fully re-made or fully kept.
+
 - **Auto Mask:** click what you want masked (a green dot), right-click what to leave out (a red dot), or type what it is, then press **Run Auto**. It uses SAM 3.1 through ComfyUI's own SAM 3 nodes, one clip at a time, and carries the mask from clip to clip.
   - **Run on:** Whole video, This clip, or From here to the end. A partial run only changes the clips that run. The clips under the timeline show which ones those are.
   - **resize longest to** shrinks the video before SAM looks at it. The mask is still saved at full size.
@@ -273,8 +278,8 @@ The mask is built from layers, newest on top. **Add** puts a layer's area into t
 - **Ellipse, rectangle and polygon** shapes, with keyframes.
 - **Brush** to paint or erase.
 - **Upload alpha mask:** a black-and-white mask video made in another program. Press **Export base video** first and draw your mask on that file, so it lines up.
-- **Layer settings:** each layer has its own **grow** (widens it), **feather** (softens its edge), **fill holes**, **invert** and **mask fill** (the colour that covers it in `masked_video`). **goes to** picks where the layer counts: **both**, **latent mask only** (re-made by MiniMax, `masked_video` stays clean there) or **masked video only** (covered in `masked_video`, kept by MiniMax).
-- **Mask settings** apply on top of the layers, to the whole mask: grow, feather, fill holes, invert, one mask fill for every layer, and **strength** (100% = fully re-made, lower keeps part of the original). All start at no effect, strength at 100%.
+- **Layer settings:** each layer has its own **grow** (widens it), **feather** (softens the edge of its fill in `masked_video`; it doesn't change what MiniMax re-makes), **fill holes**, **invert** and **mask fill** (the colour that covers it in `masked_video`). **goes to** picks where the layer counts: **both**, **latent mask only** (re-made by MiniMax, `masked_video` stays clean there) or **masked video only** (covered in `masked_video`, kept by MiniMax).
+- **Mask settings** apply on top of the layers, to the whole mask: grow, feather, fill holes, invert, one mask fill for every layer, and **strength** (100% = fully re-made, lower keeps part of the original). All start at no effect, strength at 100%. **grow** is added on top of the grow in Latent mask settings.
 - The preview draws each layer with its own settings. While playing it can be a frame or two off on long videos; when you stop, it shows the exact frame.
 - **Apply these Changes** saves the mask onto the video. The button says **Changes Applied** when everything is saved. The main node then shows the mask on the preview and the timeline.
 - **Export masked video** saves the kept video with the fills, as one file. **Export masked clips** cuts every clip like Split and save, with the fills, into `output/prepped_video/<split name>_masked/`.
@@ -362,6 +367,7 @@ Needs ffmpeg (on your system, or from the `imageio-ffmpeg` package).
 
 **Geiru Video Splitter**
 - **[Adudeguyman](https://github.com/Adudeguyman/ComfyUI-Fantastic-MiniMaxH3-PromptBuilder)**: the trim, crop and mask editor, the layer mask, Auto Mask and the latent mask are from Fantastic MiniMax H3 Prompt Builder (MIT).
+- **[drozbay](https://github.com/drozbay/MaskVidExperiments)**: how the mask is cleaned, grown and fitted to H3's latent (Latent mask settings) follows Mask Cleanup and Mask To Latent Space from his MaskVidExperiments (GPL-3.0).
 - **SAM 3.1** by Meta does the Auto Mask, through ComfyUI's own SAM 3 nodes. Its weights come under the [SAM License](https://github.com/facebookresearch/sam3/blob/main/LICENSE).
 
 **Geiru Clip Combiner**

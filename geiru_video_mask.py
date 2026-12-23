@@ -707,17 +707,26 @@ def _aligned_part(src, first, n, h, w):
 
 
 def _widen(m, px):
-    """bool [n, h, w] grown by px pixels (a square), on the GPU."""
+    """bool [n, h, w] grown by px pixels: up, down, left and right one pixel at a time, px times over (the shape
+    drozbay's Mask To Latent Space grows in). Done in a few doubling steps that give the same result."""
     if px <= 0:
         return m
     dev = mm.get_torch_device()
-    k = 2 * px + 1
     out = torch.empty_like(m)
+    h, w = m.shape[1:]
     for i in range(0, m.shape[0], 16):
-        x = m[i:i + 16].to(dev, torch.float32)[:, None]
-        x = F.max_pool2d(x, (1, k), stride=1, padding=(0, px))
-        x = F.max_pool2d(x, (k, 1), stride=1, padding=(px, 0))
-        out[i:i + 16] = (x[:, 0] > 0.5).to(out.device)
+        x, r = m[i:i + 16].to(dev), 0
+        while r < px:
+            s = min(r + 1, px - r)
+            y = x.clone()
+            if s < h:
+                y[:, s:] |= x[:, :-s]
+                y[:, :-s] |= x[:, s:]
+            if s < w:
+                y[:, :, s:] |= x[:, :, :-s]
+                y[:, :, :-s] |= x[:, :, s:]
+            x, r = y, r + s
+        out[i:i + 16] = x.to(out.device)
     return out
 
 
@@ -774,14 +783,14 @@ def compose_layers(clip, layers, start=0.0, end=0.0, fill=False, rotate=0, frame
     Every layer carries its own grow, feather, fill holes, invert and mask fill, and says where it goes (`to`):
     "both", "latent" (the mask the sampler gets) or "video" (the masked_video output). So this writes
     - the latent mask (the returned info, as before),
-    - `feathers`: for each feather width in use, the part of the latent mask that gets that soft edge,
     - `video`: the masked_video's fills, bottom first, one mask per fill; where layers overlap the top one wins.
-      `blocks` = filled as whole 16-pixel blocks, like the latent re-makes it (layers that go to both).
+      `blocks` = filled as whole blocks, like the latent re-makes it (layers that go to both).
+      `feather` = the soft edge around that fill, in clip pixels. The latent mask never gets one: it is on or off.
     `frame_w` is the uncropped frame's width in clip pixels, so grow means pixels of the clip.
 
     `whole` is the same set of settings for the combined mask, applied on top of the layers' own: fill holes, grow
-    and invert on the latent mask and on everything the masked video covers, a feather on the whole latent mask, and
-    a fill that replaces every layer's ("layers" = leave them). What grow or invert adds to the masked video takes
+    and invert on the latent mask and on everything the masked video covers, feather
+    on the masked video, and a fill that replaces every layer's ("layers" = leave them). What grow or invert adds to the masked video takes
     the top fill."""
     w, h, dur = mask_size(clip, rotate)
     first = round(float(start or 0) * media_io.FPS)
@@ -797,11 +806,11 @@ def compose_layers(clip, layers, start=0.0, end=0.0, fill=False, rotate=0, frame
     w_colour = str(whole.get("fill_colour") or "#808080") if w_fill == "custom" else ""
     live = [l for l in layers if isinstance(l, dict) and l.get("visible") is not False]
     opened = {id(l): _open_packed(l["result"]) for l in live if l.get("kind") == "auto" and l.get("result")}
-    main, feath, groups, order, names = _MaskOut(n), {}, {}, [], []
+    main, groups, order, names = _MaskOut(n), {}, [], []
     for at in range(0, n, 96):
         k = min(96, n - at)
         H = torch.zeros(k, h, w, dtype=torch.bool)
-        fe, gr, seen = {}, {}, []
+        gr, seen = {}, []
         for layer in live:
             if layer.get("kind") == "auto":
                 m = _aligned_part(opened[id(layer)], first + at, k, h, w) if id(layer) in opened else None
@@ -817,32 +826,24 @@ def compose_layers(clip, layers, start=0.0, end=0.0, fill=False, rotate=0, frame
             if to != "video":
                 if cut:
                     H &= ~m
-                    for v in fe.values():
-                        v &= ~m
                 else:
                     H |= m
-                    f = round(max(0.0, float(layer.get("feather") or 0)))
-                    if f > 0:
-                        fe[f] = fe.get(f, torch.zeros_like(H)) | m
             if to != "latent":
                 for v in gr.values():                       # a cut removes it; a layer on top takes its place
                     v &= ~m
                 if not cut:
                     how = str(layer.get("fill") or "green")
-                    key = (how, str(layer.get("fill_colour") or "#808080") if how == "custom" else "", to == "both")
+                    key = (how, str(layer.get("fill_colour") or "#808080") if how == "custom" else "", to == "both",
+                           max(w_feather, round(max(0.0, float(layer.get("feather") or 0)))))
                     gr[key] = gr.get(key, torch.zeros_like(H)) | m
                     seen = [q for q in seen if q != key] + [key]
         if shapes:
             H = _dress(whole, H, px)
-        for v in fe.values():
-            v &= H
-        if w_feather > 0:
-            fe[w_feather] = fe.get(w_feather, torch.zeros_like(H)) | H
         if gr and (shapes or w_fill != "layers"):
             if w_fill != "layers":                          # one fill for everything: only blocks / as drawn stay apart
                 merged, order2 = {}, []
                 for key in seen:
-                    k2 = (w_fill, w_colour, key[2])
+                    k2 = (w_fill, w_colour, key[2], key[3])
                     merged[k2] = merged.get(k2, torch.zeros_like(H)) | gr[key]
                     order2 = [q for q in order2 if q != k2] + [k2]
                 gr, seen = merged, order2
@@ -855,35 +856,26 @@ def compose_layers(clip, layers, start=0.0, end=0.0, fill=False, rotate=0, frame
                     v &= U2
                 gr[seen[-1]] |= U2 & ~U
         main.add(H, at)
-        for f, v in fe.items():
-            feath.setdefault(f, _MaskOut(n))
         for key in seen:
             if key not in groups:
                 groups[key] = _MaskOut(n)
             order = [q for q in order if q != key] + [key]
-        for f, out in feath.items():
-            out.add(fe.get(f, torch.zeros_like(H)), at)
         for key, out in groups.items():
             out.add(gr.get(key, torch.zeros_like(H)), at)
-    # (a feather width or a fill that first shows up after the first frames would be short by those frames)
-    for out in list(feath.values()) + list(groups.values()):
+    # (a fill that first shows up after the first frames would be short by those frames)
+    for out in list(groups.values()):
         if sum(p.shape[0] for p in out.parts) != n:
             raise ValueError("Internal: a layer's mask came out the wrong length.")
     if not main.hit and not any(g.hit for g in groups.values()):
         raise ValueError("The layers don't mask anything on the kept frames.")
     info = main.save(w, clip, first, "layers: " + ", ".join(names))
     whole = main.packed()
-    info["feathers"] = []
-    for f, out in sorted(feath.items()):
-        if out.hit:
-            same = torch.equal(out.packed(), whole)
-            info["feathers"].append({"px": f, "file": info["file"] if same else out.save(w, clip, first, "", sprite=False, prefix="f_")["file"]})
     info["video"] = []
     for key in order:
         out = groups[key]
         if not out.hit:
             continue
-        g = {"fill": key[0], "colour": key[1], "blocks": key[2]}
+        g = {"fill": key[0], "colour": key[1], "blocks": key[2], "feather": key[3]}
         if torch.equal(out.packed(), whole):
             g.update(file=info["file"], sprite=info["sprite"])
         else:

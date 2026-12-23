@@ -6,9 +6,13 @@ area filled, and as an encoded audio-video latent with the mask on it (the maske
 It does the job of Roy's Video Splitter workflow and the Masking Workstation part of his MiniMax workflow. The clip
 length uses the same MiniMax H3 math as the Audio Splitter: 5 + 17k frames at 24 fps. Always 24 fps.
 
-The masking (layers, Auto Mask with SAM 3.1, keyed shapes, brush, grow, feather, invert, the latent-cell mask and the
+The masking (layers, Auto Mask with SAM 3.1, keyed shapes, brush, grow, invert, the latent-cell mask and the
 paste-back) follows Adudeguyman's Fantastic H3 Prompt Builder (MIT): the functions marked "from video_edit.py" are his.
 Licenses: geiru_video_THIRD_PARTY_LICENSES.md.
+How the mask is cleaned, grown and fitted to H3 (fit_mask) does what drozbay's MaskVidExperiments nodes "Mask Cleanup"
+and "Mask To Latent Space" do (https://github.com/drozbay/MaskVidExperiments, GPL-3.0), with the settings Roy's MiniMax
+workflow had on them as the defaults (Latent mask settings on the Mask tab). A layer's or the combined mask's own grow
+comes before it.
 
 The splitters' latents go into Geiru Reference To Video (its video splitter / audio splitter inputs), which puts them
 into the latent on its way to the sampler.
@@ -46,6 +50,14 @@ EXPORT_DIR = "geiru_video_exports"        # output/geiru_video_exports/: Export,
 VIDEO_EXT = (".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi")
 CHUNK = 16
 H3_AREA = 768 * 1344                      # MiniMax H3's standard canvas area
+# Fitting the mask to H3: the settings Roy's MiniMax workflow had on drozbay's Mask Cleanup and Mask To Latent Space
+# (the Edit screen's FIT in geiru_video_edit.mjs has the same defaults; the lists are the choices, or the lowest and highest)
+FIT = {"clean": ("shrink_grow", ["shrink_grow", "components", "off"]), "shrink": (12, [1, 256]), "min_pixels": (32, [1, 1000000]),
+       "min_frames": (4, [1, 1000]), "edge_grow": (16, [0, 256]), "grow": (36, [-256, 256]), "grow_frames": (1, [-64, 64]),
+       "grow_direction": ("both", ["both", "forward", "backward", "chunks"]), "spatial": ("max", ["max", "min", "mean", "nearest"]),
+       "temporal": ("max", ["max", "min", "mean", "first", "last"])}
+H3_CHUNK = 5                              # latent frames in one of the H3 VAE's chunks
+EDGE_FRAMES = 8                           # extra frames read around each piece of an export
 FILLS = {"grey": (0.5, 0.5, 0.5), "black": (0.0, 0.0, 0.0), "white": (1.0, 1.0, 1.0),
          "green": (0.0, 1.0, 0.0), "blue": (0.0, 0.0, 1.0)}
 
@@ -209,29 +221,6 @@ def grow_mask(mask, px):
     return out
 
 
-def latent_mask(mask, frame_counts, lat_h, lat_w):
-    """Pixel mask [F, H, W] -> [1, 1, T, lat_h, lat_w]. Each latent frame and each 16x16 cell is masked when any
-    pixel it covers is."""
-    cells = F.adaptive_max_pool2d(mask[:, None], (lat_h, lat_w))[:, 0]
-    rows, at = [], 0
-    for n in frame_counts:
-        rows.append(cells[at:at + n].amax(dim=0))
-        at += n
-    return torch.stack(rows)[None, None]
-
-
-def feather_latent(mask, cells):
-    """[1, 1, T, h, w] latent mask -> the same with a ramp `cells` wide outside it, so H3 blends the edge."""
-    if cells <= 0:
-        return mask
-    x = near = mask[0].movedim(0, 1)                            # [T, 1, h, w]
-    out = x
-    for k in range(1, cells + 1):
-        near = F.max_pool2d(near, 3, stride=1, padding=1)
-        out = torch.maximum(out, near * (1 - k / (cells + 1)))
-    return out.movedim(1, 0)[None]
-
-
 def gaussian_blur(f, sigma):
     """[n, 3, h, w] through an exact separable Gaussian of `sigma` pixels; the edges are extended."""
     r = max(1, math.ceil(3 * sigma))
@@ -308,9 +297,26 @@ def clip_mask_pixels(state, a, L, info=None, limit=True, file=None):
     return vmask.load_mask(file, L, start=a, mirror=bool(state.get("mirror")), crop=crop, rotate=delta)
 
 
+def fit_settings(state=None):
+    """The Latent mask settings saved with the mask, with the default for anything missing or wrong."""
+    whole = (state or {}).get("mask_whole")
+    saved = whole.get("fit") if isinstance(whole, dict) and isinstance(whole.get("fit"), dict) else {}
+    out = {}
+    for k, (default, allowed) in FIT.items():
+        v = saved.get(k, default)
+        if isinstance(default, str):
+            out[k] = v if v in allowed else default
+        else:
+            try:
+                out[k] = min(allowed[1], max(allowed[0], int(round(float(v)))))
+            except (TypeError, ValueError):
+                out[k] = default
+    return out
+
+
 def layered(state):
     """True when the saved mask was made with per-layer settings: grow, invert and fill holes are already in the saved
-    masks, and feather and the fills come with their own masks."""
+    masks, and the fills come with their own masks."""
     return int(state.get("mask_v") or 0) >= 2
 
 
@@ -330,69 +336,182 @@ def latent_counts(L):
     return [FRAME_PER_TOKEN[k % 5] for k in range(temporal_shape(L)[1])]
 
 
-def pool_cells(pix, size, invert=False):
-    """Pixel mask [L, h, w] -> the 16-pixel cells it touches on every frame: [L, th/16, tw/16]."""
+def clean_mask(pix, scale, fit):
+    """[L, h, w] 0/1 mask without its specks. Blobs are followed through time and kept in their own shape.
+    shrink_grow: a blob stays when some of it survives shrinking by `shrink` clip pixels and it lasts `min_frames`.
+    components: a blob stays when it reaches `min_pixels` and is subject-sized or lasts `min_frames`.
+    `scale` = mask pixels per clip pixel. When nothing at all would be left, the mask was small on purpose and is kept."""
+    from scipy import ndimage
+    m = pix > 0.5
+    if fit["clean"] == "off" or not bool(m.any()):
+        return m.float()
+    full, px = m, lambda v: max(1, round(v * scale)) if v > 0 else 0
+    shrink = fit["clean"] == "shrink_grow"
+    f = 2 if m.numel() > 40_000_000 else 1                  # big clips: blobs are told apart at half size, for speed
+    core = ~vmask._widen(~m, px(fit["shrink"])) if shrink else m     # (the picture's edge doesn't shrink)
+    if f > 1:
+        half = lambda x: torch.cat([F.max_pool2d(x[i:i + CHUNK, None].float(), f, ceil_mode=True)[:, 0] > 0.5 for i in range(0, x.shape[0], CHUNK)])
+        m, core = half(m), half(core)
+    labels, count = ndimage.label(m.numpy(), structure=np.ones((3, 3, 3), dtype=bool))
+    span = np.zeros(count + 1, dtype=np.int64)
+    for i, at in enumerate(ndimage.find_objects(labels), start=1):
+        if at is not None:
+            span[i] = at[0].stop - at[0].start
+    if shrink:
+        keep = np.zeros(count + 1, dtype=bool)
+        keep[np.unique(labels[core.numpy()])] = True
+        keep &= span >= fit["min_frames"]
+    else:
+        peak = np.zeros(count + 1, dtype=np.int64)
+        for fr in labels:
+            peak = np.maximum(peak, np.bincount(fr.ravel(), minlength=count + 1))
+        peak[0] = 0
+        keep = (peak * (f / scale) ** 2 >= fit["min_pixels"]) & ((peak >= 0.5 * peak.max()) | (span >= fit["min_frames"]))
+    keep[0] = False
+    if not keep.any():
+        return full.float()
+    kept = torch.from_numpy(keep[labels])
+    if f > 1:
+        h, w = full.shape[1:]
+        kept = kept.repeat_interleave(f, dim=1).repeat_interleave(f, dim=2)[:, :h, :w]
+    return (full & vmask._widen(kept, px(fit["edge_grow"]))).float()
+
+
+def _resize_by(x, size, how):
+    """[n, 1, H, W] down to `size`, one value for each block."""
+    if how == "max":
+        return F.adaptive_max_pool2d(x, size)
+    if how == "min":
+        return -F.adaptive_max_pool2d(-x, size)
+    if how == "mean":
+        return F.adaptive_avg_pool2d(x, size)
+    return F.interpolate(x, size, mode="nearest-exact")
+
+
+def fit_mask(pix, size, fit, invert=False, clean=True):
+    """Pixel mask [L, h, w] -> the cells the sampler re-makes on every frame, [L, th/16, tw/16]: cleaned, grown in clip
+    pixels and in frames, then given one value for each block of 2x2 cells (32 pixels), because that is how H3 reads
+    its mask. A block that is part open and part locked keeps bits of the old picture. 0 or 1, unless a mean is used."""
     tw, th = size
-    rows = []
-    for i in range(0, pix.shape[0], CHUNK):
-        m = resize_mask((pix[i:i + CHUNK] > 0.5).float(), tw, th)
-        rows.append(F.adaptive_max_pool2d((1.0 - m if invert else m)[:, None], (th // 16, tw // 16))[:, 0])
+    m = (pix > 0.5).float()
+    if invert:
+        m = 1.0 - m
+    if clean:
+        m = clean_mask(m, m.shape[-1] / tw, fit)
+    g, big = fit["grow"], torch.empty((m.shape[0], th, tw), dtype=torch.bool)
+    for i in range(0, m.shape[0], CHUNK):
+        x = resize_mask(m[i:i + CHUNK], tw, th) > 0.5
+        big[i:i + CHUNK] = vmask._widen(x, g) if g >= 0 else ~vmask._widen(~x, -g)
+    gf, way = fit["grow_frames"], fit["grow_direction"]
+    if gf and way != "chunks" and big.shape[0] > 1:
+        x = big if gf > 0 else ~big                         # shrinking is the same thing done to what isn't masked
+        for _ in range(abs(gf)):
+            y = x.clone()
+            if way != "backward":
+                y[1:] |= x[:-1]
+            if way != "forward":
+                y[:-1] |= x[1:]
+            x = y
+        big = x if gf > 0 else ~x
+    rows, how = [], fit["spatial"]
+    for i in range(0, big.shape[0], CHUNK):
+        c = _resize_by(big[i:i + CHUNK, None].float(), (th // 16, tw // 16), how)
+        h, w = c.shape[-2:]
+        c = _resize_by(F.pad(c, (0, w % 2, 0, h % 2), mode="replicate"), ((h + 1) // 2, (w + 1) // 2), how)
+        rows.append(c.repeat_interleave(2, dim=-2).repeat_interleave(2, dim=-1)[:, 0, :h, :w])
     return torch.cat(rows)
 
 
-def mask_cells(state, pix, size, L, feathers=None):
-    """The area the sampler re-makes, on H3's latent grid: any-pixel pooled to 16x16 cells and to latent frames, with
-    the feather ramp outside it. Returns (cells [1, 1, T, h/16, w/16] with the ramp, the same without it, pixel
-    frames per latent frame).
-    A layered mask is used as saved, and `feathers` [(width px, pixel mask)] are the parts that get a soft edge. An
-    older mask is grown and turned inside out here, from the one grow / invert / feather setting it was saved with."""
+def fit_latent(cells, counts, fit):
+    """fit_mask's cells for every frame -> [1, 1, T, h, w], one for each latent frame."""
+    pick = {"max": lambda g: g.amax(0), "min": lambda g: g.amin(0), "mean": lambda g: g.mean(0),
+            "first": lambda g: g[0], "last": lambda g: g[-1]}[fit["temporal"]]
+    rows, at = [], 0
+    for n in counts:
+        rows.append(pick(cells[at:at + n]))
+        at += n
+    x = torch.stack(rows)
+    g = fit["grow_frames"]
+    if fit["grow_direction"] == "chunks" and g > 0 and x.shape[0] > 1:       # whole chunks of the VAE at a time
+        starts = list(range(0, x.shape[0], H3_CHUNK))
+        whole = [x[a:a + H3_CHUNK].amax(0) for a in starts]
+        for i, a in enumerate(starts):
+            x[a:a + H3_CHUNK] = torch.stack(whole[max(0, i - (g - 1) // 2):i + g // 2 + 1]).amax(0)
+    return x[None, None]
+
+
+def mask_cells(state, pix, size, L):
+    """The area the sampler re-makes, on H3's latent grid: with the default settings 1 in every 32-pixel block and latent
+    frame the mask touches, 0 everywhere else, never in between. Returns (cells [1, 1, T, h/16, w/16] times the mask strength, the same without
+    the strength, pixel frames per latent frame).
+    A layered mask is used as saved. An older mask is grown and turned inside out here, from the one grow / invert
+    setting it was saved with. (Feather only softens the masked_video's fills. A feather saved with an older mask is not used here.)"""
     tw, th = size
-    counts = latent_counts(L)
+    counts, fit = latent_counts(L), fit_settings(state)
     if layered(state):
-        hard = latent_mask(pool_cells(pix, size), counts, th // 16, tw // 16)
-        cells = hard
-        for px, part in feathers or []:
-            ramp = feather_latent(latent_mask(pool_cells(part, size), counts, th // 16, tw // 16), math.ceil(px / 16))
-            cells = torch.maximum(cells, ramp)
-        return cells * mask_strength(state), hard, counts
+        hard = fit_latent(fit_mask(pix, size, fit), counts, fit)
+        return hard * mask_strength(state), hard, counts
     grow = float(state.get("mask_grow") if state.get("mask_grow") is not None else 25)
     obj = grow_mask((pix > 0.5).float(), round(grow * pix.shape[-1] / tw))
-    hard = latent_mask(pool_cells(obj, size, bool(state.get("mask_invert"))), counts, th // 16, tw // 16)
-    feather = float(state.get("mask_feather") if state.get("mask_feather") is not None else 10)
-    return feather_latent(hard, math.ceil(feather / 16)), hard, counts
+    hard = fit_latent(fit_mask(obj, size, fit, bool(state.get("mask_invert"))), counts, fit)
+    return hard, hard, counts
 
 
-def video_areas(state, load, size, n, counts=None):
+def video_areas(state, load, size, n, counts=None, pad=0):
     """The masked_video's fills for n frames: [(area float [n, H, W], fill settings)], bottom first. `load(file)`
     gives a saved mask's pixels for these frames. With `counts` (a clip) the blocks follow the latent's frames, as
-    the sampler re-makes them; without (a whole-video export) they are worked out frame by frame."""
+    the sampler re-makes them; without (a whole-video export) they are worked out frame by frame. `pad` = `load` gives
+    this many frames more on each side, so the mask is fitted the same across the pieces an export is made in."""
     tw, th = size
-    out = []
+    out, fit = [], fit_settings(state)
     if not layered(state):
         pix = load(None)
         if pix is None:
             return out
         grow = float(state.get("mask_grow") if state.get("mask_grow") is not None else 25)
-        cells = pool_cells(grow_mask((pix > 0.5).float(), round(grow * pix.shape[-1] / tw)), size, bool(state.get("mask_invert")))
+        cells = fit_mask(grow_mask((pix > 0.5).float(), round(grow * pix.shape[-1] / tw)), size, fit, bool(state.get("mask_invert")))
         groups = [(cells, True, state)]
     else:
-        groups = []
+        groups, made = [], None
         for g in state.get("mask_video") or []:
             pix = load(g.get("file"))
             if pix is None or not bool((pix > 0.5).any()):
                 continue
-            st = {"mask_fill": g.get("fill"), "mask_fill_colour": g.get("colour")}
-            groups.append((pool_cells(pix, size) if g.get("blocks") else pix, bool(g.get("blocks")), st))
+            st = {"mask_fill": g.get("fill"), "mask_fill_colour": g.get("colour"), "feather": g.get("feather")}
+            blocks = bool(g.get("blocks"))
+            if blocks:                                      # follows what the sampler re-makes
+                if made is None:
+                    whole = load(None)
+                    made = fit_mask(whole, size, fit) if whole is not None else False
+                pix = fit_mask(pix, size, fit, clean=False)
+                pix = pix * made if made is not False else pix
+            groups.append((pix, blocks, st))
     for m, blocks, st in groups:
+        if pad:
+            m = m[pad:pad + n]
         if not blocks:
             area = torch.cat([resize_mask((m[i:i + CHUNK] > 0.5).float(), tw, th) for i in range(0, n, CHUNK)])
         elif counts:
-            area = cells_to_frames(latent_mask(m, counts, th // 16, tw // 16), counts, size, n)
+            area = (cells_to_frames(fit_latent(m, counts, fit), counts, size, n) > 0).float()
         else:
-            area = torch.cat([F.interpolate(m[i:i + CHUNK][:, None].float(), size=(th, tw), mode="nearest")[:, 0]
+            area = torch.cat([F.interpolate((m[i:i + CHUNK][:, None] > 0).float(), size=(th, tw), mode="nearest")[:, 0]
                               for i in range(0, n, CHUNK)])
         if bool((area > 0.5).any()):
-            out.append((area, st))
+            out.append((soften(area, float(st.get("feather") or 0)), st))
+    return out
+
+
+def soften(area, px):
+    """[n, H, W] 0/1 -> the same with a soft edge `px` wide around it: solid inside, fading out outside. Only for the
+    masked_video's fills."""
+    half = int(px // 2)
+    if half <= 0:
+        return area
+    dev = mm.get_torch_device()
+    out = torch.empty_like(area)
+    for i in range(0, area.shape[0], CHUNK):
+        x = area[i:i + CHUNK].to(dev, torch.float32)[:, None]
+        out[i:i + CHUNK] = torch.maximum(x, _separable(_box, _separable(F.max_pool2d, x, half), half))[:, 0].to(out.device)
     return out
 
 
@@ -417,7 +536,8 @@ def cells_to_frames(cells, counts, size, L):
 
 
 def fill_frames(frames, area, state, src=None):
-    """The clip with the masked area filled: a flat colour, or blurred. `area` is float [L, H, W], 1 = filled."""
+    """The clip with the masked area filled: a flat colour, or blurred. `area` is float [L, H, W], 1 = filled,
+    in between on a feathered edge."""
     how = str(state.get("mask_fill") or "green")
     out = torch.empty_like(frames)
     dev = mm.get_torch_device()
@@ -430,7 +550,7 @@ def fill_frames(frames, area, state, src=None):
             colour = FILLS["grey"]
     for i in range(0, frames.shape[0], CHUNK):
         f = frames[i:i + CHUNK].to(dev)
-        m = (area[i:i + CHUNK].to(dev) > 0.5).float()[..., None]
+        m = area[i:i + CHUNK].to(dev, torch.float32).clamp(0, 1)[..., None]
         if colour is None:                                    # blurred
             clean = f if src is None else src[i:i + CHUNK].to(dev)
             hidden = gaussian_blur(clean.movedim(-1, 1), max(4.0, frames.shape[2] / 40)).movedim(1, -1)
@@ -685,8 +805,7 @@ class GeiruVideoSplitter:
         cells = hard = None
         counts = latent_counts(L)
         if pix is not None:
-            feathers = [(float(g.get("px") or 0), load(g.get("file"))) for g in state.get("mask_feathers") or []] if layered(state) else None
-            cells, hard, counts = mask_cells(state, pix, size, L, feathers)
+            cells, hard, counts = mask_cells(state, pix, size, L)
             if not bool(hard.any()) or not bool(cells.any()):       # nothing masked, or strength 0
                 cells = hard = None
         mask = cells_to_frames(cells, counts, size, L) if cells is not None else torch.zeros((L, size[1], size[0]), dtype=torch.float32)
@@ -870,7 +989,8 @@ def export_video(b, progress):
 
         def paint(frames, a, size):
             n = frames.shape[0]
-            return paint_fills(frames, video_areas(state, lambda file: clip_mask_pixels(state, a, n, info, limit, file=file), size, n))
+            g = EDGE_FRAMES
+            return paint_fills(frames, video_areas(state, lambda file: clip_mask_pixels(state, a - g / FPS, n + 2 * g, info, limit, file=file), size, n, pad=g))
     if kind == "preview":
         if not state.get("mask"):
             raise ValueError("There is no saved mask yet. Press Apply these Changes first.")

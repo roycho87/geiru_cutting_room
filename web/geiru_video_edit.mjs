@@ -27,6 +27,10 @@ function savedStrength(item) {
   const v = item?.mask_whole?.strength;
   return Number.isFinite(+v) && v !== null && v !== undefined && v !== "" ? Math.max(0, Math.min(1, +v / 100)) : 1;
 }
+/** Latent mask settings: how the node fits the finished mask to MiniMax H3 (FIT in geiru_video_splitter.py has the same
+ *  defaults). They do what drozbay's Mask Cleanup and Mask To Latent Space nodes do. */
+const FIT = { clean: "shrink_grow", shrink: 12, min_pixels: 32, min_frames: 4, edge_grow: 16, grow: 36, grow_frames: 1, grow_direction: "both", spatial: "max", temporal: "max" };
+function savedFit(item) { const f = item?.mask_whole?.fit; return { ...FIT, ...(f && typeof f === "object" ? f : {}) }; }
 const HOOKS = {};                       // set by openVideoEditor: what the Geiru Video Splitter node gives the editor
 
 async function postApi(path, init = {}) {
@@ -592,11 +596,16 @@ const CSS = `
 .gve-tmplayhead.out::before{border-top-color:#f07070;}
 .gve-tmnote{padding:2px 12px 6px;font-size:calc(10px * var(--gve-fs, 1));color:#8a93a3;line-height:1.4;}
 .gve-tmnote.bad{color:#f07070;}
-.gve-askover{position:absolute;inset:0;z-index:5;display:flex;align-items:center;justify-content:center;
+.gve-askover{position:absolute;inset:0;z-index:60;display:flex;align-items:center;justify-content:center;
   background:rgba(6,8,12,.55);}
 .gve-ask{width:min(calc(420px * var(--gve-fs, 1)), 92vw);box-sizing:border-box;padding:16px 18px;background:#1b1f27;
   border:1px solid #3a4252;border-radius:8px;box-shadow:0 12px 40px rgba(0,0,0,.6);
   font-size:calc(13px * var(--gve-fs, 1));line-height:1.5;color:#dde2ea;}
+.gve-fit{max-height:92%;overflow:auto;}
+.gve-fithead{font-weight:700;margin-bottom:4px;}
+.gve-fitrows{display:flex;flex-direction:column;gap:6px;margin-top:10px;}
+.gve-fitrows .gve-lyrcap{margin-top:8px;}
+.gve-fitrow{display:flex;align-items:center;justify-content:space-between;gap:10px;}
 .gve-askbtns{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;margin-top:14px;}
 .gve-tmnote:empty{display:none;}
 .gve-tmkeys{padding:0 12px 10px;font-size:calc(10px * var(--gve-fs, 1));color:#5c6472;}
@@ -2059,7 +2068,7 @@ class TrimModal {
             onclick: () => { this.viewExp = this.viewExp === false; this.maskExpBtn.classList.toggle("on", this.viewExp !== false);
               this.refreshMaskLayer(); } }, "\u25d1 expansion")) : null,
           this.canMask ? (this.maskRegenBtn = el("button", { class: "gve-btn gve-sm gve-mktab",
-            title: "Show the part MiniMax really re-makes. H3 works in 16-pixel blocks, so the grown mask is rounded out to whole blocks. This is the mask the node sends out.",
+            title: "Show the part MiniMax really re-makes. H3 reads the mask in 32-pixel blocks, so the grown mask is rounded out to whole blocks. This is close to the mask the node sends out: specks are also cleaned off, and it reaches one frame earlier and later.",
             onclick: () => { this.showRegen = !this.showRegen; this.refreshMaskLayer(); } }, "\u25a6 regenerated")) : null,
           this.canMask ? (this.maskTab = el("button", { class: "gve-btn gve-sm gve-mktab",
             title: "Open the Mask tab. There you mark the part of the picture MiniMax should re-make; the rest of the picture is kept. Press again to go back to trimming and cropping.",
@@ -2206,7 +2215,7 @@ class TrimModal {
    *  mask mode's layers, otherwise the clip's saved mask. */
   maskLook() {
     return this.maskOn && this.masker ? this.masker.look()
-      : { ...itemLook(this.item, this.crop, this.resize), block: this.showRegen ? 16 : 0, expansion: this.viewExp !== false };
+      : { ...itemLook(this.item, this.crop, this.resize), block: this.showRegen ? 32 : 0, expansion: this.viewExp !== false };
   }
 
   /** Mask mode: the same clip, trim and crop, with the mask's layers beside
@@ -2432,7 +2441,7 @@ function halfSprite(held, file, redraw) {
  *  `look` shapes it the way the edit will: `grow` (pixels of the frame the
  *  edit is built from; `frameW` is the uncropped frame's width in those
  *  pixels) widens it, `invert` shows everything else,
- *  `block` (frame pixels) rounds it out to the latent's 16-pixel cells at
+ *  `block` (frame pixels) rounds it out to H3's 32-pixel blocks at
  *  the sampling size — the area really regenerated — and `cropBox` ({x, y, w, h}
  *  on the source frame) outlines what crop to mask samples.
  *
@@ -2497,6 +2506,16 @@ function maskOverlay(video, box, sprite, fit, { append = false, onMissing = null
         w.fillStyle = "#fff";
         w.fillRect(dx, dy, dw, dh);
         w.globalCompositeOperation = "source-over";
+      }
+      // the room the node itself always adds when it fits the mask to H3 (grow in Latent mask settings)
+      const fit = look.frameW ? (Number.isFinite(look.fit) ? look.fit : FIT.grow) * dw / look.frameW : 0;
+      if (fit >= 1) {
+        for (let r = 0; r < fit;) {                       // stamped up, down, left and right in doubling steps, like the node grows it
+          const s = Math.min(r + 1, fit - r), tc = fresh(tint, W, H);
+          tc.drawImage(work, 0, 0);
+          for (const [x, y] of [[s, 0], [-s, 0], [0, s], [0, -s]]) w.drawImage(tint, x, y);
+          r += s;
+        }
       }
       const cell = look.block && look.frameW ? look.block * dw / look.frameW : 0;
       if (cell >= 2) {
@@ -2641,14 +2660,14 @@ function sentFrame(item, crop = item.crop, resize = item.resize) {
  *  needs the mask itself, and mask mode draws it). */
 function itemLook(item, crop = item.crop, resize = item.resize) {
   if (+item.mask_v >= 2) {            // layers carry their own settings, and they are already in the saved mask
-    return { grow: 0, frameW: sentFrame(item, crop, resize).W / (crop?.w ?? 1), invert: false, extras: savedExtras(item), strength: savedStrength(item) };
+    return { grow: 0, frameW: sentFrame(item, crop, resize).W / (crop?.w ?? 1), invert: false, extras: savedExtras(item), strength: savedStrength(item), fit: +savedFit(item).grow };
   }
   return { grow: Number.isFinite(+item.mask_grow) ? +item.mask_grow : 25,
     frameW: sentFrame(item, crop, resize).W / (crop?.w ?? 1), invert: !!item.mask_invert };
 }
 
 /** A latent cell in frame pixels at the sampling size, without crop to mask:
- *  the sampler holds or regenerates whole 16-pixel cells. */
+ *  the sampler holds or regenerates whole 32-pixel blocks. */
 function regenBlock(item, crop, resize) {
   const { W, H } = sentFrame(item, crop, resize);
   return 16 / Math.min(1, Math.sqrt(sampleBudget() / Math.max(1, W * H)));
@@ -2868,6 +2887,7 @@ class MaskMode {
     this.grow = Math.max(0, +wh.grow || 0); this.feather = Math.max(0, +wh.feather || 0);
     this.invert = !!wh.invert; this.fillHoles = !!wh.fill_holes;
     this.strength = Math.round(savedStrength({ mask_whole: wh }) * 100);
+    this.fit = savedFit({ mask_whole: wh });
     this.fill = FILLS.includes(wh.fill) ? wh.fill : "layers";
     this.fillColour = /^#[0-9a-f]{6}$/i.test(wh.fill_colour || "") ? wh.fill_colour : "#808080";
     this.redos = [];
@@ -2950,11 +2970,10 @@ class MaskMode {
         onclick: (e) => { e.preventDefault(); e.stopPropagation(); put(get() + d * step); } }, text);
       return { el: el("span", { class: "gve-mklbl", title }, label, input, val, pm("−", -1), pm("+", 1)), input, val, unit, digits };
     };
-    this.growS = slider("grow", "Widen the combined mask by this many pixels of the clip, on top of each layer's own grow. 0 = no effect.", 0, 300, 4,
+    this.growS = slider("grow", "Widen the combined mask by this many pixels of the clip, on top of each layer's own grow. 0 = no extra. The node adds 36 pixels itself when it fits the mask to MiniMax (shown in green): see Latent mask settings.", 0, 300, 4,
       () => this.grow, (v) => { this.grow = v; this.refresh(); });
-    this.featherS = slider("feather", "Soft edge: the regenerated area fades into the kept footage over this width, " +
-      "so there's no hard seam. It's rounded up to whole 16-pixel latent cells at the sampling size, so any " +
-      "feather is at least one cell. The inside stays fully regenerated.", 0, 150, 4,
+    this.featherS = slider("feather", "Soft edge on the masked_video output: the fills fade out over this width. For using the masked video as a reference. " +
+      "It doesn't touch what MiniMax re-makes: that mask is always fully on or fully off. The preview doesn't show it.", 0, 150, 4,
       () => this.feather, (v) => { this.feather = v; });
     this.strengthS = slider("strength", "How strongly MiniMax re-makes the masked area. 100% = fully re-made (the normal mask). " +
       "Lower keeps part of the original picture there. 0% = the mask does nothing. The preview draws the mask fainter and shows the number when it's under 100%.",
@@ -3029,7 +3048,9 @@ this.fillIn = el("input", { type: "checkbox", checked: this.fillHoles,
         el("label", { class: "gve-mklbl", title: "Fill any holes inside the combined mask, on every frame. Done when you press Apply these Changes, so the preview doesn't show it." }, this.fillIn, "fill holes"),
         el("label", { class: "gve-mklbl", title: "Flip the combined mask: what the layers cover is kept and everything else is re-made." }, this.invertIn, "invert"),
         el("label", { class: "gve-mklbl", title: "One fill for everything in the masked_video output, in place of each layer's own fill. Leave it on each layer's own to use the layers' fills." },
-          "mask fill", this.fillSel), this.fillPick, this.fillSwatch));
+          "mask fill", this.fillSel), this.fillPick, this.fillSwatch,
+        el("button", { class: "gve-btn", title: "How the node cleans the finished mask, grows it and fits it to MiniMax H3's latent. The defaults are right for most masks.",
+          onclick: () => this.openFit() }, "Latent mask settings")));
     // the buttons (and what they report) sit under the mask settings box, not along the bottom
     this.actBox = el("div", { class: "gve-mkui gve-actbox" },
       el("div", { class: "gve-tmfoot act" },
@@ -3288,9 +3309,9 @@ this.fillIn = el("input", { type: "checkbox", checked: this.fillHoles,
         el("span", { class: "gve-mkhint" }, "goes to"), seg),
       el("div", { class: "gve-lyrrowctl" },
         num("grow", "grow", 300, "Widen this layer by this many pixels of the clip, so edges and shadows are covered too. 0 = as drawn."),
-        num("feather", "feather", 150, "Soft edge on the latent mask: the re-made area fades into the kept picture over this width. " +
-          "MiniMax works in 16-pixel blocks, so it rounds up to whole blocks. 0 = a hard edge. Only for layers that add to the latent mask.",
-          cut || to === "video"),
+        num("feather", "feather", 150, "Soft edge on the masked_video output: this layer's fill fades out over this width. 0 = a hard edge. " +
+          "It doesn't touch what MiniMax re-makes: that mask is always fully on or fully off. The preview doesn't show it.",
+          cut || to === "latent"),
         check("fill holes", "fill_holes", "Fill any holes inside this layer, on every frame. Done when you press Apply these Changes, so the preview doesn't show it."),
         check("invert", "invert", "Flip this layer: everything except its shape. Use it to keep a person and change the background.")),
       el("div", { class: "gve-lyrrowctl" + (noFill ? " gve-off" : "") },
@@ -3438,7 +3459,7 @@ this.fillIn = el("input", { type: "checkbox", checked: this.fillHoles,
       el("div", { class: "gve-lyrrowctl" },
         el("label", { class: "gve-mklbl", title: "Shrink the video before SAM looks at it, so its longest side is this many pixels. " +
             "A smaller picture loads faster and needs less memory. The mask comes out a little blockier, which rarely matters: " +
-            "H3 works in 16-pixel cells anyway, and grow and feather cover the edge." }, "resize longest to",
+            "H3 works in 32-pixel blocks anyway, and grow covers the edge." }, "resize longest to",
           el("select", { class: "gve-mkckpt", style: { width: "auto", flex: "0 0 auto" },
             onchange: (e) => { layer.samSize = +e.target.value || 0; if (layer.result) layer.stale = true; this.dirty = true; this.syncFoot(); } },
             [[0, "full size (1008 px)"], [768, "768 px"], [640, "640 px"], [512, "512 px"], [384, "384 px"], [256, "256 px"]]
@@ -4112,8 +4133,8 @@ this.fillIn = el("input", { type: "checkbox", checked: this.fillHoles,
     const box = this.cropOn && !this.invert ? this.cropBox : null;
     let scale = Math.min(1, Math.sqrt(budget / Math.max(1, W * H)));
     if (box) scale = Math.min(4, Math.sqrt(budget / Math.max(1, box.w / c.w * W * box.h / c.h * H)));
-    return { grow: 0, frameW: W / c.w, invert: false, cropBox: box, fills: (...a) => this.paintFills(...a), strength: this.strength / 100,
-      block: this.host.showRegen ? 16 : 0, expansion: this.host.viewExp !== false };
+    return { grow: 0, frameW: W / c.w, invert: false, cropBox: box, fills: (...a) => this.paintFills(...a), strength: this.strength / 100, fit: +this.fit.grow,
+      block: this.host.showRegen ? 32 : 0, expansion: this.host.viewExp !== false };
   }
 
   refresh() {
@@ -4217,9 +4238,59 @@ this.fillIn = el("input", { type: "checkbox", checked: this.fillHoles,
 
   /** What closing now would lose, for the editor's close guard, or "". A
    *  save under way finishes on its own. */
+  /** The Latent mask settings window. */
+  openFit() {
+    const h = this.host; if (h.asking) return;
+    const done = () => { box.remove(); h.asking = null; };
+    const body = el("div", { class: "gve-fitrows" });
+    const set = (k, v) => { this.fit[k] = v; this.dirty = true; this.redraw(); this.syncFoot(); };
+    const draw = () => {
+      const num = (k, label, min, max, unit, title) => el("label", { class: "gve-fitrow", title }, el("span", {}, label),
+        pmBox({ value: +this.fit[k], min, max, step: 1, unit, label, onset: (v) => set(k, v) }).el);
+      const pick = (k, label, opts, title) => el("label", { class: "gve-fitrow", title }, el("span", {}, label),
+        el("select", { class: "gve-mkckpt", onchange: (e) => { set(k, e.target.value); draw(); } }, opts.map(([v, t]) => el("option", { value: v, selected: v === this.fit[k] }, t))));
+      const c = this.fit.clean;
+      body.replaceChildren(...[
+        el("div", { class: "gve-lyrcap" }, "1. Clean up"),
+        pick("clean", "method", [["shrink_grow", "shrink and grow back"], ["components", "small, short-lived spots"], ["off", "off"]],
+          "How specks are found. Shrink and grow back: spots too thin to survive shrinking are removed, the rest keep their exact shape. Small, short-lived spots: removes spots that are both small and brief."),
+        c === "shrink_grow" ? num("shrink", "shrink", 1, 256, "px", "Spots thinner than about twice this are removed.") : "",
+        c === "components" ? num("min_pixels", "smallest spot", 1, 1000000, "px", "Spots that never get this many pixels big are removed.") : "",
+        c !== "off" ? num("min_frames", "shortest spot", 1, 1000, "f", "Spots that last fewer frames than this are removed.") : "",
+        c !== "off" ? num("edge_grow", "edge", 0, 256, "px", "Mask this close to a spot that stays is kept too.") : "",
+        el("div", { class: "gve-lyrcap" }, "2. Grow"),
+        num("grow", "grow", -256, 256, "px", "Widen the mask by this many pixels of the clip. Below 0 shrinks it."),
+        num("grow_frames", "grow frames", -64, 64, "f", "Make every masked spot reach this many frames further. Below 0 makes it shorter."),
+        pick("grow_direction", "direction", [["both", "earlier and later"], ["forward", "later only"], ["backward", "earlier only"], ["chunks", "whole VAE chunks"]],
+          "Which way grow frames goes. Whole VAE chunks: grow frames counts chunks of 17 frames, and the mask only changes between chunks."),
+        el("div", { class: "gve-lyrcap" }, "3. Fit to MiniMax's 32-pixel blocks"),
+        pick("spatial", "blocks", [["max", "any pixel masked (max)"], ["min", "every pixel masked (min)"], ["mean", "how much is masked (mean)"], ["nearest", "the middle pixel (nearest)"]],
+          "When a block counts as masked. Mean gives in-between values, so blocks are partly re-made. The others are fully on or fully off."),
+        pick("temporal", "frames", [["max", "any frame masked (max)"], ["min", "every frame masked (min)"], ["mean", "how many are masked (mean)"], ["first", "the first frame"], ["last", "the last frame"]],
+          "MiniMax packs up to 4 frames into one latent frame. When that latent frame counts as masked. Mean gives in-between values."),
+      ].filter(Boolean));
+    };
+    draw();
+    const close = el("button", { class: "gve-btn primary", onclick: done }, "Done");
+    const card = el("div", { class: "gve-ask gve-fit", role: "dialog", "aria-modal": "true", "aria-label": "Latent mask settings" },
+      el("div", { class: "gve-fithead" }, "Latent mask settings"),
+      el("div", { class: "gve-mkhint" }, "What the node does to the finished mask before MiniMax gets it, after your layers. From drozbay's Mask Cleanup and Mask To Latent Space."),
+      body,
+      el("div", { class: "gve-askbtns" },
+        el("button", { class: "gve-btn", onclick: () => { this.fit = { ...FIT }; this.dirty = true; draw(); this.redraw(); this.syncFoot(); } }, "Back to defaults"), close));
+    card.style.setProperty("--gve-fs", getComputedStyle(h.modal).getPropertyValue("--gve-fs"));
+    const box = el("div", { class: "gve-askover", onmousedown: (e) => { if (e.target === box) done(); } }, card);
+    // the editor's own keys rest while this is open; typing in the boxes works as usual, Esc closes
+    h.asking = (e) => {
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); done(); return; }
+      if (!e.target?.closest?.(".gve-fit")) e.stopPropagation();
+    };
+    h.overlay.append(box); close.focus();
+  }
+
   /** The combined mask's own settings, as they are saved and sent. */
   whole() {
-    return { grow: this.grow, feather: this.feather, strength: this.strength, fill_holes: !!this.fillHoles, invert: !!this.invert, fill: this.fill, fill_colour: this.fillColour };
+    return { fit: { ...this.fit }, grow: this.grow, feather: this.feather, strength: this.strength, fill_holes: !!this.fillHoles, invert: !!this.invert, fill: this.fill, fill_colour: this.fillColour };
   }
 
   /** Layers or settings changed since Apply these Changes. */
@@ -4262,7 +4333,7 @@ this.fillIn = el("input", { type: "checkbox", checked: this.fillHoles,
       Object.assign(it, { mask: info.file, mask_layers: clone(this.layers),
         mask_info: { hit: info.hit, frames: info.frames, how: info.how, sprite: info.sprite },
         mask_range: { start: +start.toFixed(2), end: +(end || h.dur).toFixed(2) },
-        mask_v: 2, mask_feathers: info.feathers || [], mask_video: info.video || [],
+        mask_v: 2, mask_feathers: [], mask_video: info.video || [],
         mask_whole: this.whole(), mask_grow: 0, mask_feather: 0, mask_invert: false, mask_fill_holes: false, mask_rotate: h.rotate || 0 });
       h.apply(true);
       h.refreshMaskLayer();
@@ -4293,6 +4364,7 @@ this.fillIn = el("input", { type: "checkbox", checked: this.fillHoles,
     this.layers = [];
     this.layers.push(this.newLayer("auto"));
     this.sel = this.layers[0].id; this.drawing = null;
+    this.fit = { ...FIT };
     this.grow = 0; this.feather = 0; this.invert = false; this.cropOn = false; this.context = 1.75;
     this.keepAudio = true; this.refStrength = 1; this.hide = "off"; this.hideSel.value = "off";
     this.blur = this.blurS.range.value = this.blurS.num.value = 24;
@@ -4692,4 +4764,4 @@ export function openVideoEditor(item, hooks = {}, opts = {}) {
   return new TrimModal(panel, item, { noAdd: true, mask: !!opts.mask });
 }
 
-export { viewURL, maskOverlay, TRIM_FPS, savedExtras, savedStrength };
+export { viewURL, maskOverlay, TRIM_FPS, savedExtras, savedStrength, savedFit };
