@@ -6,7 +6,7 @@
 // feather, invert). His shape keyframing follows BISAM20's Animated Mask Editor (MIT).
 //
 // Geiru changes: it belongs to the Geiru Video Splitter (one video, cut into clips), Undo and Redo are buttons (no
-// Ctrl+Z), the mask view shows Roy's expansion (red = the mask, green = how far it grew), Auto Mask runs clip by clip
+// Ctrl+Z), the mask view shows Roy's expansion (cyan = the mask, green = its own grow, magenta = the latent grow), Auto Mask runs clip by clip
 // with max objects and object index, a black-and-white mask video can be a layer (Upload alpha mask), fill holes,
 // the mask fill for the masked_video output, Export base video and Export masked video. Crop to mask and the
 // reference options are left out: the clip goes into the latent, and the whole frame is always sampled.
@@ -31,6 +31,9 @@ function savedStrength(item) {
  *  defaults). They do what drozbay's Mask Cleanup and Mask To Latent Space nodes do. */
 const FIT = { clean: "shrink_grow", shrink: 12, min_pixels: 32, min_frames: 4, edge_grow: 16, grow: 36, grow_frames: 1, grow_direction: "both", spatial: "max", temporal: "max" };
 function savedFit(item) { const f = item?.mask_whole?.fit; return { ...FIT, ...(f && typeof f === "object" ? f : {}) }; }
+/** The saved mask before any grow, for showing it apart from what grow added. Null on a mask with no grow, or one
+ *  saved before this was kept. */
+function savedCore(item) { const c = item?.mask_core; return +item?.mask_v >= 2 && c?.sprite?.file ? { sprite: c.sprite, src: c.file } : null; }
 const HOOKS = {};                       // set by openVideoEditor: what the Geiru Video Splitter node gives the editor
 
 async function postApi(path, init = {}) {
@@ -2064,7 +2067,7 @@ class TrimModal {
             onclick: () => { this.maskShown = !this.maskShown; setOverlay(this.maskShown); this.refreshMaskLayer(); } },
             "\u25d0 show mask")) : null,
           this.canMask ? (this.maskExpBtn = el("button", { class: "gve-btn gve-sm gve-mktab on",
-            title: "Show how far grow widened the mask: your own mask in red, the grown part in green.",
+            title: "Show how far grow widened the mask: your mask in cyan, what your grow added in green, and what the latent grow adds in magenta (Latent mask settings).",
             onclick: () => { this.viewExp = this.viewExp === false; this.maskExpBtn.classList.toggle("on", this.viewExp !== false);
               this.refreshMaskLayer(); } }, "\u25d1 expansion")) : null,
           this.canMask ? (this.maskRegenBtn = el("button", { class: "gve-btn gve-sm gve-mktab",
@@ -2253,7 +2256,7 @@ class TrimModal {
 
 const MASK_NODE = "GeiruVideoObjectMask";
 const MASK_KEYS = ["edit", "mask_box", "mask", "mask_info", "mask_layers", "mask_grow", "mask_range", "keep_audio",
-  "mask_feather", "mask_invert", "mask_v", "mask_whole", "mask_feathers", "mask_video", "mask_fill_holes", "mask_fill", "mask_fill_colour", "mask_crop", "mask_context", "mask_ref_strength", "mask_hide", "mask_blur"];
+  "mask_feather", "mask_invert", "mask_v", "mask_whole", "mask_feathers", "mask_video", "mask_core", "mask_fill_holes", "mask_fill", "mask_fill_colour", "mask_crop", "mask_context", "mask_ref_strength", "mask_hide", "mask_blur"];
 const REF_TOKEN_WARN = 30000;   // matches the Text Encode's warning
 
 /** Reference tokens a loader clip costs when cited, as the Text Encode will
@@ -2457,7 +2460,7 @@ function maskOverlay(video, box, sprite, fit, { append = false, onMissing = null
     im = im || spriteImage(file);
     return im.complete && im.naturalWidth ? { im, k: 1 } : null;
   };
-  const work = document.createElement("canvas"), base = document.createElement("canvas"), tint = document.createElement("canvas");
+  const work = document.createElement("canvas"), base = document.createElement("canvas"), tint = document.createElement("canvas"), own = document.createElement("canvas");
   // a cleared drawing area of w x h: the same canvas each time (a new one per frame filled the browser's memory)
   const fresh = (c, w, h) => {
     const x = c.getContext("2d");
@@ -2507,6 +2510,21 @@ function maskOverlay(video, box, sprite, fit, { append = false, onMissing = null
         w.fillRect(dx, dy, dw, dh);
         w.globalCompositeOperation = "source-over";
       }
+      // three parts, three colours: the mask itself, what its own grow added, and what the latent grow adds below
+      const parts = look.expansion && !(look.block && look.frameW);
+      if (parts) {
+        fresh(own, W, H).drawImage(work, 0, 0);
+        const cs = !paint && look.core?.sprite, cp = cs ? picture(cs.file) : null;
+        if (cs && !cp && !small) spriteImage(cs.file).addEventListener("load", draw, { once: true });
+        if (cp) {                                         // a saved mask has its grow in it: the mask before it comes on its own
+          const cf = f + (sprite.start || 0) - (cs.start || 0), ci = nearestTile(cs, cf);
+          const ce = video.paused && look.core.src ? exactFrame(look.core.src, cf + (cs.start || 0), draw, small ? 320 : 640) : null;
+          const b = fresh(base, W, H);
+          if (ce && ce !== EMPTY) b.drawImage(ce, dx, dy, dw, dh);
+          else if (ci >= 0 && !ce) b.drawImage(cp.im, (ci % cs.cols) * cs.tw * cp.k, Math.floor(ci / cs.cols) * cs.th * cp.k, cs.tw * cp.k, cs.th * cp.k, dx, dy, dw, dh);
+          b.globalCompositeOperation = "destination-in"; b.drawImage(own, 0, 0); b.globalCompositeOperation = "source-over";
+        }
+      }
       // the room the node itself always adds when it fits the mask to H3 (grow in Latent mask settings)
       const fit = look.frameW ? (Number.isFinite(look.fit) ? look.fit : FIT.grow) * dw / look.frameW : 0;
       if (fit >= 1) {
@@ -2532,19 +2550,24 @@ function maskOverlay(video, box, sprite, fit, { append = false, onMissing = null
         w.imageSmoothingEnabled = false;
         w.drawImage(small, 0, 0, cw, ch, dx, dy, cw * cell, ch * cell);
       }
-      const two = look.expansion && cell < 2;       // Roy's Preview Mask Expansion: the grown mask in green, the mask itself in red on top
+      const two = parts && cell < 2;                // Roy's Preview Mask Expansion: the mask cyan, its own grow green, the latent grow magenta
       ctx.drawImage(work, 0, 0);
       ctx.globalCompositeOperation = "source-in";
-      ctx.fillStyle = cell >= 2 ? "rgba(255, 160, 40, 0.45)" : two ? "rgba(29, 158, 117, 0.5)" : "rgba(26, 242, 255, 0.5)";
+      ctx.fillStyle = cell >= 2 ? "rgba(255, 160, 40, 0.45)" : two ? "rgba(255, 0, 200, 0.45)" : "rgba(26, 242, 255, 0.5)";
       ctx.fillRect(0, 0, W, H);
       ctx.globalCompositeOperation = "source-over";
       if (two) {
-        const tc = fresh(tint, W, H);
-        tc.drawImage(base, 0, 0);
-        tc.globalCompositeOperation = "source-in";
-        tc.fillStyle = "rgba(226, 75, 74, 0.6)";
-        tc.fillRect(0, 0, W, H);
-        ctx.drawImage(tint, 0, 0);
+        // each colour only where the next one in doesn't cover, so they don't mix
+        ctx.globalCompositeOperation = "destination-out"; ctx.drawImage(own, 0, 0); ctx.globalCompositeOperation = "source-over";
+        for (const [area, less, colour] of [[own, base, "rgba(0, 220, 70, 0.5)"], [base, null, "rgba(0, 225, 255, 0.5)"]]) {
+          const tc = fresh(tint, W, H);
+          tc.drawImage(area, 0, 0);
+          if (less) { tc.globalCompositeOperation = "destination-out"; tc.drawImage(less, 0, 0); }
+          tc.globalCompositeOperation = "source-in";
+          tc.fillStyle = colour;
+          tc.fillRect(0, 0, W, H);
+          ctx.drawImage(tint, 0, 0);
+        }
       }
     }
     // mask strength below 100%: the latent mask is drawn fainter, and says so
@@ -2602,7 +2625,7 @@ function maskOverlay(video, box, sprite, fit, { append = false, onMissing = null
     mirror(m) { canvas.style.transform = m ? "scaleX(-1)" : ""; },
     setLook(next) {
       look = next || {};
-      const want = new Set([sprite?.file, ...(look.extras || []).map((x) => x.sprite.file)]);
+      const want = new Set([sprite?.file, look.core?.sprite.file, ...(look.extras || []).map((x) => x.sprite.file)]);
       for (const [k, rec] of [...held]) if (!want.has(k)) { held.delete(k); if (rec.im) rec.im.width = rec.im.height = 0; }
       draw();
     },
@@ -2615,7 +2638,7 @@ function maskOverlay(video, box, sprite, fit, { append = false, onMissing = null
       canvas.remove();
       for (const rec of held.values()) if (rec.im) rec.im.width = rec.im.height = 0;     // freed now, not whenever the browser gets to it
       held.clear();
-      for (const c of [canvas, work, base, tint]) c.width = c.height = 0;
+      for (const c of [canvas, work, base, tint, own]) c.width = c.height = 0;
     },
   };
 }
@@ -2660,7 +2683,7 @@ function sentFrame(item, crop = item.crop, resize = item.resize) {
  *  needs the mask itself, and mask mode draws it). */
 function itemLook(item, crop = item.crop, resize = item.resize) {
   if (+item.mask_v >= 2) {            // layers carry their own settings, and they are already in the saved mask
-    return { grow: 0, frameW: sentFrame(item, crop, resize).W / (crop?.w ?? 1), invert: false, extras: savedExtras(item), strength: savedStrength(item), fit: +savedFit(item).grow };
+    return { grow: 0, frameW: sentFrame(item, crop, resize).W / (crop?.w ?? 1), invert: false, extras: savedExtras(item), strength: savedStrength(item), fit: +savedFit(item).grow, core: savedCore(item) };
   }
   return { grow: Number.isFinite(+item.mask_grow) ? +item.mask_grow : 25,
     frameW: sentFrame(item, crop, resize).W / (crop?.w ?? 1), invert: !!item.mask_invert };
@@ -2970,7 +2993,7 @@ class MaskMode {
         onclick: (e) => { e.preventDefault(); e.stopPropagation(); put(get() + d * step); } }, text);
       return { el: el("span", { class: "gve-mklbl", title }, label, input, val, pm("−", -1), pm("+", 1)), input, val, unit, digits };
     };
-    this.growS = slider("grow", "Widen the combined mask by this many pixels of the clip, on top of each layer's own grow. 0 = no extra. The node adds 36 pixels itself when it fits the mask to MiniMax (shown in green): see Latent mask settings.", 0, 300, 4,
+    this.growS = slider("grow", "Widen the combined mask by this many pixels of the clip, on top of each layer's own grow. 0 = no extra. The node adds 36 pixels itself when it fits the mask to MiniMax (shown in magenta): see Latent mask settings.", 0, 300, 4,
       () => this.grow, (v) => { this.grow = v; this.refresh(); });
     this.featherS = slider("feather", "Soft edge on the masked_video output: the fills fade out over this width. For using the masked video as a reference. " +
       "It doesn't touch what MiniMax re-makes: that mask is always fully on or fully off. The preview doesn't show it.", 0, 150, 4,
@@ -3913,7 +3936,7 @@ this.fillIn = el("input", { type: "checkbox", checked: this.fillHoles,
       if (layer.visible === false || layer.to === "video") continue;
       c.clearRect(0, 0, tmp.width, tmp.height);
       if (!this.paintLayer(c, layer, frameTime(t), dx, dy, dw, dh)) continue;
-      // (an inverted layer is always drawn grown: red-inside-green only reads right the normal way round)
+      // (an inverted layer is always drawn grown: one colour inside another only reads right the normal way round)
       this.dress(tmp, layer, (grown || layer.invert || this.invert) && fw ? (+layer.grow || 0) * dw / fw : 0, dx, dy, dw, dh);
       b.globalCompositeOperation = layer.mode === "cut" ? "destination-out" : "source-over";
       b.drawImage(tmp, 0, 0);
@@ -4333,7 +4356,7 @@ this.fillIn = el("input", { type: "checkbox", checked: this.fillHoles,
       Object.assign(it, { mask: info.file, mask_layers: clone(this.layers),
         mask_info: { hit: info.hit, frames: info.frames, how: info.how, sprite: info.sprite },
         mask_range: { start: +start.toFixed(2), end: +(end || h.dur).toFixed(2) },
-        mask_v: 2, mask_feathers: [], mask_video: info.video || [],
+        mask_v: 2, mask_feathers: [], mask_video: info.video || [], mask_core: info.core || null,
         mask_whole: this.whole(), mask_grow: 0, mask_feather: 0, mask_invert: false, mask_fill_holes: false, mask_rotate: h.rotate || 0 });
       h.apply(true);
       h.refreshMaskLayer();
@@ -4764,4 +4787,4 @@ export function openVideoEditor(item, hooks = {}, opts = {}) {
   return new TrimModal(panel, item, { noAdd: true, mask: !!opts.mask });
 }
 
-export { viewURL, maskOverlay, TRIM_FPS, savedExtras, savedStrength, savedFit };
+export { viewURL, maskOverlay, TRIM_FPS, savedExtras, savedStrength, savedFit, savedCore };

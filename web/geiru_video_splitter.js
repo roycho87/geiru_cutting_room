@@ -4,7 +4,7 @@
 // Fantastic H3 Prompt Builder media loader, MIT).
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
-import { openVideoEditor, viewURL, maskOverlay, savedExtras, savedStrength, savedFit } from "./geiru_video_edit.mjs";
+import { openVideoEditor, viewURL, maskOverlay, savedExtras, savedStrength, savedFit, savedCore } from "./geiru_video_edit.mjs";
 
 const NODE = "GeiruVideoSplitter";
 const SIDE_NODES = {};
@@ -1061,10 +1061,10 @@ function sync(node) {
     // Grow is in pixels of the clip, so it is scaled to the part of the picture the clip keeps.
     const keptW = g.cropRect?.w ?? st.crop?.w ?? 1, growPx = Number.isFinite(+st.mask_grow) ? +st.mask_grow : 25;
     const layered = +st.mask_v >= 2;       // layers carry their own grow and invert, already in the saved mask
-    const lookSig = [growPx, size?.[0], keptW, !!st.mask_invert, layered, st.mask, (st.mask_video || []).map((v) => v.file + v.fill + v.colour).join(), savedStrength(st), savedFit(st).grow].join("|");
+    const lookSig = [growPx, size?.[0], keptW, !!st.mask_invert, layered, st.mask, (st.mask_video || []).map((v) => v.file + v.fill + v.colour).join(), savedStrength(st), savedFit(st).grow, st.mask_core?.file].join("|");
     if (g.maskLayer && g.maskLayer.lookSig !== lookSig) {
       g.maskLayer.lookSig = lookSig;
-      g.maskLayer.setLook?.(layered ? { invert: false, expansion: true, grow: 0, frameW: size ? size[0] / keptW : 0, extras: savedExtras(st), strength: savedStrength(st), fit: +savedFit(st).grow }
+      g.maskLayer.setLook?.(layered ? { invert: false, expansion: true, grow: 0, frameW: size ? size[0] / keptW : 0, extras: savedExtras(st), strength: savedStrength(st), fit: +savedFit(st).grow, core: savedCore(st) }
         : { invert: !!st.mask_invert, expansion: !st.mask_invert, grow: st.mask_invert ? 0 : growPx, frameW: size ? size[0] / keptW : 0 });
     }
     if (!g.playing && g.vid.paused && p) {            // the viewer shows the frame under the playhead (also after a new trim)

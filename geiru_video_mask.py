@@ -807,9 +807,13 @@ def compose_layers(clip, layers, start=0.0, end=0.0, fill=False, rotate=0, frame
     live = [l for l in layers if isinstance(l, dict) and l.get("visible") is not False]
     opened = {id(l): _open_packed(l["result"]) for l in live if l.get("kind") == "auto" and l.get("result")}
     main, groups, order, names = _MaskOut(n), {}, [], []
+    # the mask before any grow, only for the preview: it shows the mask and what grow added in different colours
+    grown = float(whole.get("grow") or 0) > 0 or any(float(l.get("grow") or 0) > 0 and l.get("to") != "video" for l in live)
+    core = _MaskOut(n) if grown else None
     for at in range(0, n, 96):
         k = min(96, n - at)
         H = torch.zeros(k, h, w, dtype=torch.bool)
+        C = H.clone() if grown else None
         gr, seen = {}, []
         for layer in live:
             if layer.get("kind") == "auto":
@@ -818,6 +822,7 @@ def compose_layers(clip, layers, start=0.0, end=0.0, fill=False, rotate=0, frame
                 m = _layer_frames(layer, first + at, k, h, w)
             if m is None:
                 continue
+            bare = _dress({**layer, "grow": 0}, m, px) if grown and layer.get("to") != "video" else None
             m = _dress(layer, m, px)
             to = layer.get("to") if layer.get("to") in ("latent", "video") else "both"
             cut = layer.get("mode") == "cut"
@@ -828,6 +833,8 @@ def compose_layers(clip, layers, start=0.0, end=0.0, fill=False, rotate=0, frame
                     H &= ~m
                 else:
                     H |= m
+                if grown:
+                    C = C & ~bare if cut else C | bare
             if to != "latent":
                 for v in gr.values():                       # a cut removes it; a layer on top takes its place
                     v &= ~m
@@ -839,6 +846,8 @@ def compose_layers(clip, layers, start=0.0, end=0.0, fill=False, rotate=0, frame
                     seen = [q for q in seen if q != key] + [key]
         if shapes:
             H = _dress(whole, H, px)
+            if grown:
+                C = _dress({**whole, "grow": 0}, C, px)
         if gr and (shapes or w_fill != "layers"):
             if w_fill != "layers":                          # one fill for everything: only blocks / as drawn stay apart
                 merged, order2 = {}, []
@@ -856,6 +865,8 @@ def compose_layers(clip, layers, start=0.0, end=0.0, fill=False, rotate=0, frame
                     v &= U2
                 gr[seen[-1]] |= U2 & ~U
         main.add(H, at)
+        if grown:
+            core.add(C, at)
         for key in seen:
             if key not in groups:
                 groups[key] = _MaskOut(n)
@@ -870,6 +881,9 @@ def compose_layers(clip, layers, start=0.0, end=0.0, fill=False, rotate=0, frame
         raise ValueError("The layers don't mask anything on the kept frames.")
     info = main.save(w, clip, first, "layers: " + ", ".join(names))
     whole = main.packed()
+    if grown and core.hit:
+        saved = core.save(w, clip, first, "", prefix="c_")
+        info["core"] = {"file": saved["file"], "sprite": saved["sprite"]}
     info["video"] = []
     for key in order:
         out = groups[key]
