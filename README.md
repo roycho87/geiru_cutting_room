@@ -83,13 +83,24 @@ Holds the reference files for each clip or window: up to 9 pictures, 3 videos an
 
 - It follows Geiru Prompt. Look at clip 4 there and the loader shows clip 4's files.
 - **Links only.** Files you add are put in `ComfyUI/input/geiru_media/` and the node only remembers where they are. Leave them there.
-- **References carry forward.** A new clip starts with the files of the clip before it. Each file shows where it came from.
-- **Other references in this chain:** files other clips used that the current one doesn't. Click one to bring it in.
+- **Each clip or window has its own files.** Adding, removing, trimming or muting one only changes the clip you're looking at. A new clip starts with a copy of the last clip's files. Each file shows where it came from.
+- **Media list** (the box at the bottom): every file you've used stays here, even after you take it out of a clip. Click one to add it to the clip you're looking at. Files that clip already has are greyed out with a ✓. Drop files on the list to keep them there for later. A file no clip uses has a ✕ that takes it off the list.
+- **All clips** and **From clip N** (next to the tag order): drag a file onto one to add it to every clip, or to the clip you're looking at and every clip after it. It goes in the next free slot. If a clip has no free slot, the node tells you which one.
+
+| Do this | What happens |
+|---|---|
+| Drag a slot onto another slot | They swap places, and so their numbers |
+| Drag from the media list onto a slot | Replaces the file in this clip |
+| Shift + drag from the media list onto a slot | Replaces the file in every clip that uses it |
+| Drag from the media list onto an empty slot | Adds it to this clip |
+| ✕ | Removes the file from this clip |
+| Shift + ✕ | Removes the file from every clip |
+
 - A file that was moved or deleted is marked "file missing".
 - `audio splitter` (optional): this clip's audio from Geiru Audio Splitter. It becomes the first audio reference. When the Audio Splitter is bypassed (its bypass switch, or the node itself), its audio is left out.
-- `video splitter` (optional): this shot's clip from Geiru Video Splitter (its `video` or `masked_video` output). It becomes Video 1. When the Video Splitter is bypassed it is left out.
+- `video splitter` (optional): this shot's clip from Geiru Video Splitter (its `base_video` or `masked_video` output). It becomes Video 1. When the Video Splitter is bypassed it is left out.
 - **Mute (🔊):** every video card has a mute button. A muted video is sent as a picture reference only, without its sound.
-- **Trim (✂):** every video and audio card has a ✂ button that opens a trim popup. Drag the two handles (or type start and end, or press `[` and `]` at the playhead) to keep only part of the file. Space plays the kept part, the mouse wheel zooms, and audio shows a waveform. The card then shows the kept part, and the popup warns when it is under 2 or over 15 seconds, the reference lengths MiniMax H3 was trained on. A trim belongs to the clip or window you're looking at and carries forward with the file; a trimmed video's own sound is trimmed with it.
+- **Trim (✂):** every video and audio card has a ✂ button that opens a trim popup. Drag the two handles (or type start and end, or press `[` and `]` at the playhead) to keep only part of the file. Space plays the kept part, the mouse wheel zooms, and audio shows a waveform. The card then shows the kept part, and the popup warns when it is under 2 or over 15 seconds, the reference lengths MiniMax H3 was trained on. A trim belongs to the clip or window you're looking at, and new clips copy it with the file; a trimmed video's own sound is trimmed with it.
 
 ## Geiru Reference To Video
 MiniMax H3 Reference To Video, fed by the two nodes above. It runs the stock node's own code.

@@ -44,6 +44,34 @@ const CSS = `
 .gml-tag{position:absolute;left:0;right:0;bottom:0;background:#000c;font-size:10px;padding:2px 4px;color:#f4c0d1;display:flex;justify-content:space-between;gap:4px}
 .gml-x{cursor:pointer;color:#ddd;padding:0 3px}
 .gml-x:hover{color:#fff}
+.gml-order{display:flex;align-items:center;gap:10px}
+.gml-order>:first-child{flex:1;min-width:0}
+.gml-buckets{flex:none;display:flex;gap:6px}
+.gml-bucket{height:32px;box-sizing:border-box;border:1px dashed #d4537e;border-radius:6px;background:#0d0a0c;color:#ed93b1;display:flex;align-items:center;gap:7px;
+  font-size:11px;padding:0 12px;white-space:nowrap}
+.gml-bucket.over{background:#c2407a;border-color:#fff;color:#fff}
+.gml-help{display:flex;flex-wrap:wrap;gap:3px 14px;font-size:10px;color:#888}
+.gml-help b{color:#ed93b1;font-weight:600}
+.gml-box.over{outline:2px solid #fff;outline-offset:-2px}
+.gml-drop{min-height:44px;display:flex;align-items:center}
+.geiru-light .gml-box.over{outline-color:#1f1a1c}
+.geiru-light .gml-bucket{background:#fff;color:#b0346b}
+.geiru-light .gml-bucket.over{background:#c2407a;color:#fff}
+.geiru-light .gml-help{color:#6f666a}
+.geiru-light .gml-help b{color:#b0346b}
+.gml-tag{align-items:center}
+.gml-th{cursor:grab;touch-action:none}
+.gml-slot.on,.gml-th.used:not(.missing){cursor:grab}
+.gml-slot[data-spot],.gml-wide[data-spot]{cursor:grab;touch-action:none}
+.gml-root.dragging,.gml-root.dragging *{cursor:grabbing!important}
+.gml-slot.lift,.gml-wide.lift{opacity:.4}
+
+.gml-slot.over,.gml-wide.over{outline:2px solid #fff;outline-offset:-2px}
+.geiru-light .gml-slot.over,.geiru-light .gml-wide.over{outline-color:#1f1a1c}
+.gml-box.over{outline:2px solid #fff;outline-offset:-2px}
+.gml-drop{min-height:44px;display:flex;align-items:center}
+.geiru-light .gml-box.over{outline-color:#1f1a1c}
+.gml-tag{align-items:center}
 .gml-src{font-size:9px;padding:1px 5px;border-radius:8px;white-space:nowrap}
 .gml-slot .gml-src{position:absolute;top:3px;left:3px}
 .gml-src.carry{background:#333c;color:#ccc}
@@ -63,6 +91,14 @@ const CSS = `
 .gml-th:hover{border-color:#fff}
 .gml-th img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
 .gml-th span{position:absolute;bottom:0;left:0;right:0;font-size:8px;background:#000b;text-align:center;color:#ddd}
+.gml-th.used{cursor:default;border-color:#333}
+.gml-th.used:hover{border-color:#333}
+.gml-th.used img,.gml-th.used .k{opacity:.3;filter:grayscale(1)}
+.gml-th.missing{border-color:#e24b4a;color:#f09595;cursor:default}
+.gml-th .k{position:static;background:none;font-size:9px;line-height:1.15;color:inherit;padding:0 2px;max-height:100%;overflow:hidden;word-break:break-all}
+.gml-th .ck{position:absolute;inset:0;background:none;display:flex;align-items:center;justify-content:center;font-size:20px;color:#fff;text-shadow:0 0 4px #000}
+.gml-th .del{position:absolute;top:0;right:0;left:auto;bottom:auto;width:14px;height:14px;line-height:14px;font-size:10px;background:#000c;color:#ddd;border-radius:0 0 0 4px}
+.gml-th .del:hover{color:#fff;background:#a32d2d}
 .gml-msg{color:#f0b35a;min-height:14px}
 .gml-trim{cursor:pointer;color:#ddd;padding:0 4px;flex:0 0 auto}
 .gml-trim:hover{color:#fff}
@@ -84,6 +120,8 @@ const CSS = `
 .geiru-light .gml-slot.missing,.geiru-light .gml-wide.missing{border-color:#e24b4a;color:#b3261e}
 .geiru-light .gml-th{background:#fff;border-color:#d9b7c5;color:#b0346b}
 .geiru-light .gml-th:hover{border-color:#1f1a1c}
+.geiru-light .gml-th.used,.geiru-light .gml-th.used:hover{border-color:#ddd0d6}
+.geiru-light .gml-th .ck{color:#1f1a1c;text-shadow:0 0 4px #fff}
 .geiru-light .gml-msg{color:#8a5a00}
 `;
 let cssDone = false;
@@ -161,9 +199,30 @@ function mount(node) {
         for (const [k, v] of Object.entries(sets)) if (Array.isArray(v)) M[mode].sets[k] = v.filter((i) => i && i.file && i.kind);
       }
     }
+    if (Array.isArray(p?.lib)) M.lib = p.lib.filter((i) => i && i.file && i.kind);
+    syncLib();
     if (p?.vmute) M.vmute = true;       // the video splitter's clip is muted
   }
+  // ---- every file used so far, for the list at the bottom. It keeps files that no clip uses any more. ----
+  const idOf = (it) => `${it.kind}|${it.file}`;
+  function syncLib() {
+    const lib = (M.lib ??= []), have = new Set(lib.map(idOf));
+    for (const mode of ["motion", "windows"]) {
+      for (const k of Object.keys(M[mode].sets).map(Number).filter((n) => n > 0).sort((a, b) => a - b)) {
+        for (const it of M[mode].sets[String(k)]) if (!have.has(idOf(it))) { have.add(idOf(it)); lib.push({ ...it }); }
+      }
+    }
+  }
+  // the list hands a file out as it was last set up (its trim and mute)
+  function remember(item) {
+    const i = M.lib.findIndex((x) => idOf(x) === idOf(item));
+    if (i >= 0) M.lib[i] = { ...item };
+  }
+  function usedAnywhere(item) {
+    return ["motion", "windows"].some((mode) => Object.values(M[mode].sets).some((set) => set.some((x) => idOf(x) === idOf(item))));
+  }
   function writeState() {
+    syncLib();
     if (stateWidget) stateWidget.value = JSON.stringify(M);
     node.graph?.setDirtyCanvas?.(true, true);
   }
@@ -200,6 +259,10 @@ function mount(node) {
   }
   function ownSet(mode, index) {
     const key = String(index);
+    // a change stays in this clip or window: the later ones that borrow from it get their own list first, as it is
+    // now. (One added after that still starts as a copy of the last one.)
+    const f = follow(), last = f.mode === mode ? f.count : index;
+    for (let i = last; i > index; i--) if (!Array.isArray(M[mode].sets[String(i)])) M[mode].sets[String(i)] = setFor(mode, i).map((x) => ({ ...x }));
     if (!Array.isArray(M[mode].sets[key])) M[mode].sets[key] = setFor(mode, index).map((i) => ({ ...i }));
     return M[mode].sets[key];
   }
@@ -322,6 +385,25 @@ function mount(node) {
     writeState();
     render(true);
   }
+  // Files dropped on the media list or a bucket: uploaded and put on the list. The list alone puts them in no clip.
+  async function addToList(fileList, start = 0) {
+    const notes = [], got = [];
+    for (const file of Array.from(fileList || [])) {
+      const kind = kindOf(file.name);
+      if (!kind) { notes.push(`${file.name}: not a picture, video or audio file.`); continue; }
+      try {
+        const path = await upload(file);
+        await check([path]);
+        const it = { kind, file: path, name: file.name, from: 0, has_audio: kind === "video" ? !!info[path]?.has_audio : undefined };
+        if (!M.lib.some((x) => idOf(x) === idOf(it))) M.lib.push(it);
+        got.push(it);
+      } catch (e) { notes.push(`${file.name}: ${e.message}`); }
+    }
+    if (start) for (const it of got) notes.push(sendFrom(it, start));
+    message = notes.join(" ");
+    writeState();
+    render(true);
+  }
   // Trim a video or audio reference. The trim belongs to the clip or window being viewed: its own copy of the
   // item gets it, so earlier clips keep theirs, and a later clip that carries the file forward keeps this one.
   function trimItem(item) {
@@ -335,6 +417,7 @@ function mount(node) {
         if (!own || own.file !== item.file) return;
         if (trim) own.trim = trim; else delete own.trim;
         own.duration = duration;
+        remember(own);
         writeState();
         render(true);
       },
@@ -349,8 +432,175 @@ function mount(node) {
     const own = ownSet(mode, index).filter((x) => x.kind === item.kind)[at];
     if (!own || own.file !== item.file) return;
     if (own.muted) delete own.muted; else own.muted = true;
+    remember(own);
     writeState();
     render(true);
+  }
+  const lastOf = (f) => Math.max(f.count, ...Object.keys(M[f.mode].sets).map(Number).filter((n) => n > 0));
+  const roomFor = (kind) => LIMITS[kind] - (kind === "audio" && splitterLinked() ? 1 : 0) - (kind === "video" && vLinked() ? 1 : 0);
+  // every clip or window gets its own list, so a change to one of them is only a change to that one
+  function ownAll(f) { const last = lastOf(f); for (let i = last; i >= 1; i--) ownSet(f.mode, i); return last; }
+  const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+  // The buckets: put one file in every clip or window from `start` on, in the next free slot; what is there stays where
+  // it is. Those that have it already are left alone, and those with no free slot are named. Returns what it did.
+  function sendFrom(item, start) {
+    const f = follow(), last = ownAll(f), w = word(f.mode), full = [];
+    let sent = 0;
+    for (let i = start; i <= last; i++) {
+      const set = ownSet(f.mode, i);
+      if (set.some((x) => idOf(x) === idOf(item))) continue;
+      if (set.filter((x) => x.kind === item.kind).length >= roomFor(item.kind)) { full.push(i); continue; }
+      set.push({ ...item, from: i }); sent++;
+    }
+    return (sent ? `Added ${item.name} to ${plural(sent, w)}.` : full.length ? "" : `${item.name} is already in ${start > 1 ? `every ${w} from ${start} on` : `every ${w}`}.`) +
+      (full.length ? ` No free ${item.kind} slot in ${w}${full.length === 1 ? "" : "s"} ${full.join(", ")}.` : "");
+  }
+  function send(item, start) { message = sendFrom(item, start).trim(); writeState(); render(true); }
+  // A file from the list dropped on a filled slot takes that slot, in this clip or window only.
+  function replaceHere(at, item) {
+    const { mode, index } = target(), set = ownSet(mode, index);
+    const spot = set.map((x, i) => (x.kind === item.kind ? i : -1)).filter((i) => i >= 0)[at];
+    if (spot == null || idOf(set[spot]) === idOf(item)) return;
+    if (set.some((x) => idOf(x) === idOf(item))) { message = `${item.name} is already in ${word(mode)} ${index}. Drag its slot onto the other one to swap them.`; render(); return; }
+    set[spot] = { ...item, from: index };
+    message = ""; writeState(); render(true);
+  }
+  // With Shift: wherever the old file is used, the new one takes its slot.
+  function replaceAll(old, item) {
+    if (idOf(old) === idOf(item)) return;
+    const f = follow(), last = ownAll(f), w = word(f.mode), both = [];
+    let n = 0;
+    for (let i = 1; i <= last; i++) {
+      const set = ownSet(f.mode, i), at = set.findIndex((x) => idOf(x) === idOf(old));
+      if (at < 0) continue;
+      if (set.some((x) => idOf(x) === idOf(item))) { set.splice(at, 1); both.push(i); } else set[at] = { ...item, from: i };
+      n++;
+    }
+    message = `Replaced ${old.name} with ${item.name} in ${plural(n, w)}.` +
+      (both.length ? ` ${w[0].toUpperCase()}${w.slice(1)}${both.length === 1 ? "" : "s"} ${both.join(", ")} already had ${item.name}, so ${old.name} was just taken out there.` : "");
+    writeState(); render(true);
+  }
+  function removeEverywhere(item) {
+    const f = follow(), last = ownAll(f), w = word(f.mode);
+    let n = 0;
+    for (let i = 1; i <= last; i++) {
+      const set = ownSet(f.mode, i), kept = set.filter((x) => idOf(x) !== idOf(item));
+      if (kept.length !== set.length) { M[f.mode].sets[String(i)] = kept; n++; }
+    }
+    message = `Removed ${item.name} from ${plural(n, w)}. It is still on the media list.`;
+    writeState(); render(true);
+  }
+  function xButton(item, f) {
+    const x = el("span", "gml-x", "✕"), w = word(f.mode);
+    x.title = `Remove from ${w} ${f.view}. Hold Shift to remove it from every ${w}.`;
+    x.addEventListener("click", (e) => { if (e.shiftKey) removeEverywhere(item); else removeItem(item); });
+    return x;
+  }
+  function addHere(item) {
+    const { mode, index } = target(), where = `${word(mode)} ${index}`, set = setFor(mode, index);
+    if (set.some((x) => idOf(x) === idOf(item))) return;
+    if (set.filter((x) => x.kind === item.kind).length >= roomFor(item.kind)) { message = `No free ${item.kind} slot in ${where}.`; render(); return; }
+    ownSet(mode, index).push({ ...item, from: index });
+    message = ""; writeState(); render(true);
+  }
+  // Drag one file onto another of the same kind: the two swap places (and so their numbers) in this clip or window.
+  let dragging = null;                       // { kind, at } while a file already in the loader is being dragged
+  function swapItems(kind, a, b) {
+    const { mode, index } = target();
+    const set = ownSet(mode, index), spots = set.map((x, i) => (x.kind === kind ? i : -1)).filter((i) => i >= 0);
+    const i = spots[a], j = spots[b];
+    if (i == null || j == null || i === j) return;
+    [set[i], set[j]] = [set[j], set[i]];
+    writeState();
+    render(true);
+  }
+  // What is under the mouse: a bucket, a slot with a file of this kind, or (for a file from the list) an empty slot.
+  // Letting go near a slot counts as on it. `at` is the slot it came from, null for a file from the list.
+  function dropAt(x, y, kind, at) {
+    const inside = (r) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+    for (const b of inner.querySelectorAll("[data-bucket]")) if (inside(b.getBoundingClientRect())) return b;
+    if (at != null) { const own = inner.querySelector(`[data-spot="${kind}|${at}"]`); if (own && inside(own.getBoundingClientRect())) return null; }
+    let best = null, near = 26;
+    for (const b of inner.querySelectorAll(at == null ? "[data-spot],[data-free]" : "[data-spot]")) {
+      const [k, n] = (b.dataset.spot ?? b.dataset.free).split("|");
+      if (k !== kind || (b.dataset.spot && at != null && +n === at)) continue;
+      const r = b.getBoundingClientRect();
+      const d = Math.hypot(Math.max(r.left - x, 0, x - r.right), Math.max(r.top - y, 0, y - r.bottom));
+      if (d < near) { near = d; best = b; }
+    }
+    return best;
+  }
+  const shownAt = (kind, at) => { const t = target(); return setFor(t.mode, t.index).filter((x) => x.kind === kind)[at]; };
+  function says(to, at, shift) {               // the label on the file being dragged: what letting go here does
+    const f = follow(), w = word(f.mode);
+    if (!to) return "";
+    if (to.dataset.bucket) return +to.dataset.bucket === 1 ? `add to all ${w}s` : `add to ${w} ${to.dataset.bucket} onward`;
+    if (to.dataset.free) return `add to ${w} ${f.view}`;
+    return at != null ? "swap" : shift ? `replace in every ${w}` : `replace in ${w} ${f.view}`;
+  }
+  // Follows the mouse itself instead of using the browser's own drag and drop, which gets cancelled when the panel
+  // redraws and loses drops that land between two slots. `at`: the slot number, or null for a file on the list.
+  function draggable(box, item, at) {
+    const kind = item.kind;
+    if (at != null) box.dataset.spot = `${kind}|${at}`;
+    box.addEventListener("dragstart", (e) => e.preventDefault());        // no browser drag of the picture inside
+    box.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 || e.target.closest(".gml-x,.gml-trim,.del,audio")) return;
+      e.preventDefault();                                                 // no text selection while dragging
+      const x0 = e.clientX, y0 = e.clientY;
+      let ghost = null, cap = null, over = null;
+      const mark = (b) => { if (b === over) return; over?.classList.remove("over"); over = b; over?.classList.add("over"); };
+      const show = (shift) => { if (cap) { cap.textContent = says(over, at, shift); cap.style.display = cap.textContent ? "" : "none"; } };
+      const key = (ev) => { if (ev.key === "Shift") show(ev.type === "keydown"); };
+      const move = (ev) => {
+        if (!ghost) {
+          if (Math.hypot(ev.clientX - x0, ev.clientY - y0) < 5) return;
+          dragging = { kind, at };
+          box.classList.add("lift"); root.classList.add("dragging");
+          const r = box.getBoundingClientRect(), pic = box.querySelector("img");
+          ghost = el("div");
+          ghost.style.cssText = `position:fixed;z-index:99999;pointer-events:none;width:${r.width}px;height:${r.height}px;font:11px system-ui,sans-serif`;
+          const body = el("div");
+          body.style.cssText = "width:100%;height:100%;box-sizing:border-box;opacity:.8;border:1px solid #fff;border-radius:5px;overflow:hidden;background:#2a121c;color:#f4c0d1;" +
+            "display:flex;align-items:center;justify-content:center;white-space:nowrap";
+          if (pic) { const c = pic.cloneNode(); c.style.cssText = "width:100%;height:100%;object-fit:cover"; body.append(c); }
+          else body.textContent = item.name;
+          cap = el("div");
+          cap.style.cssText = "position:absolute;left:0;top:100%;margin-top:4px;background:#c2407a;color:#fff;padding:3px 7px;border-radius:5px;white-space:nowrap";
+          ghost.append(body, cap);
+          document.body.append(ghost);
+          ghost._dx = x0 - r.left; ghost._dy = y0 - r.top;
+          window.addEventListener("keydown", key, true); window.addEventListener("keyup", key, true);
+        }
+        ghost.style.left = `${ev.clientX - ghost._dx}px`; ghost.style.top = `${ev.clientY - ghost._dy}px`;
+        mark(dropAt(ev.clientX, ev.clientY, kind, at));
+        show(ev.shiftKey);
+      };
+      const end = (ev) => {
+        window.removeEventListener("pointermove", move, true);
+        window.removeEventListener("pointerup", end, true);
+        window.removeEventListener("pointercancel", end, true);
+        window.removeEventListener("keydown", key, true); window.removeEventListener("keyup", key, true);
+        if (!ghost) return;
+        ghost.remove(); box.classList.remove("lift"); root.classList.remove("dragging");
+        const to = ev.type === "pointerup" ? dropAt(ev.clientX, ev.clientY, kind, at) : null;
+        mark(null);
+        dragging = null;
+        if (!to) { render(); return; }
+        if (to.dataset.bucket) send(item, +to.dataset.bucket);
+        else if (to.dataset.free) addHere(item);
+        else {
+          const n = +to.dataset.spot.split("|")[1];
+          if (at != null) swapItems(kind, at, n);
+          else if (ev.shiftKey) replaceAll(shownAt(kind, n), item);
+          else replaceHere(n, item);
+        }
+        if (sig !== signature()) render();
+      };
+      window.addEventListener("pointermove", move, true);
+      window.addEventListener("pointerup", end, true);
+      window.addEventListener("pointercancel", end, true);
+    });
   }
   function removeItem(item) {
     const { mode, index } = target();
@@ -388,13 +638,15 @@ function mount(node) {
     return el("span", "gml-src new", `new in ${f.view}`);
   }
 
-  let sig = "";
+  let sig = "", msgAt = "";
   function signature() {
     const f = follow();
     return JSON.stringify([f, splitterLinked(), vLinked(), vSound(), stateWidget?.value?.length, message, Object.keys(info).length]);
   }
   function render(recheck = false) {
+    if (dragging) return;                   // not while a file is held; it is drawn again when it's let go
     const f = follow();
+    if (msgAt !== `${f.mode}${f.view}`) { msgAt = `${f.mode}${f.view}`; message = ""; }     // a message is about the clip it came up on
     const items = setFor(f.mode, f.view);
     const tags = tagged(f.mode, f.view);
     const tagOf = (it, kind) => tags.find((t) => t.item === it && t.kind === kind && !t.soundtrack);
@@ -435,13 +687,13 @@ function mount(node) {
         else { const img = el("img"); img.src = viewUrl(it.file); img.loading = "lazy"; slot.append(img); }
         slot.append(badge(it, f));
         const tag = el("span", "gml-tag");
-        const x = el("span", "gml-x", "✕"); x.title = `Remove from ${word(f.mode)} ${f.view}`;
-        x.addEventListener("click", () => removeItem(it));
-        tag.append(el("span", "", `Picture ${tagOf(it, "picture")?.ordinal ?? i + 1}`), x);
+        tag.append(el("span", "", `Picture ${tagOf(it, "picture")?.ordinal ?? i + 1}`), xButton(it, f));
         slot.append(tag);
-        slot.title = it.name;
+        slot.title = `${it.name} · drag onto another picture to swap them`;
+        draggable(slot, it, i);
       } else {
         slot.textContent = `picture ${i + 1}`;
+        slot.dataset.free = "picture";
         slot.addEventListener("click", () => pick("picture"));
       }
       grid.append(slot);
@@ -453,6 +705,7 @@ function mount(node) {
       const w = el("div", "gml-wide");
       if (!it && !extra) {
         w.textContent = `${kind} ${index}`;
+        w.dataset.free = kind;
         w.addEventListener("click", () => pick(kind));
         return w;
       }
@@ -490,8 +743,8 @@ function mount(node) {
           w.append(mu);
         }
       }
-      const x = el("span", "gml-x", "✕"); x.addEventListener("click", () => removeItem(it));
-      w.append(x);
+      draggable(w, it, items.filter((q) => q.kind === kind).indexOf(it));
+      w.append(xButton(it, f));
       return w;
     };
     const vids = items.filter((i) => i.kind === "video");
@@ -513,64 +766,113 @@ function mount(node) {
     cols.append(left, right);
     inner.append(cols);
 
-    const order = el("div", "gml-box");
-    order.append(el("div", "t", "TAG ORDER SENT TO THE MODEL"),
+    const order = el("div", "gml-box gml-order"), tagText = el("div");
+    tagText.append(el("div", "t", "TAG ORDER SENT TO THE MODEL"),
       el("div", "", tags.length ? tags.map((t) => `${t.kind[0].toUpperCase()}${t.kind.slice(1)} ${t.ordinal}`).join(" · ") : "nothing loaded"));
+    order.append(tagText);
+    // the drop boxes, at the right of the tag order: drag a file here to put it in many clips or windows at once
+    if (lastOf(f) > 1) {
+      const side = el("div", "gml-buckets"), w = word(f.mode);
+      const bucket = (start, text, tip) => {
+        const b = el("div", "gml-bucket");
+        b.dataset.bucket = String(start); b.title = tip;
+        // clips in a row, like the clip numbers on Geiru Prompt: all of them lit, or the ones from here on with an arrow
+        const clip = (x, on) => `<rect x="${x}" y="5" width="11" height="14" rx="2.5" ${on ? 'fill="currentColor"' : 'fill="none" opacity=".45"'}/>`;
+        b.innerHTML = `<svg viewBox="0 0 54 24" width="23" height="10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">` +
+          (start === 1 ? clip(6, 1) + clip(21.5, 1) + clip(37, 1) : clip(2, 0) + clip(16, 1) + '<path d="M32 12h18M44 6l6 6-6 6" stroke-width="3"/>') + "</svg>";
+        b.append(el("span", "", text));
+        const files = (e) => Array.from(e.dataTransfer?.types ?? []).includes("Files");
+        b.addEventListener("dragover", (e) => { if (files(e)) b.classList.add("over"); });
+        b.addEventListener("dragleave", (e) => { if (!b.contains(e.relatedTarget)) b.classList.remove("over"); });
+        b.addEventListener("drop", (e) => { b.classList.remove("over"); if (!files(e)) return; e.preventDefault(); e.stopPropagation(); addToList(e.dataTransfer.files, start); });
+        return b;
+      };
+      side.append(bucket(1, `All ${w}s`, `Drag media here to add it to every ${w}, in the next free slot`));
+      if (f.view > 1) side.append(bucket(f.view, `From ${w} ${f.view}`, `Drag media here to add it to ${w} ${f.view} and every ${w} after it, in the next free slot`));
+      order.append(side);
+    }
     inner.append(order);
 
-    // references earlier clips used that the target no longer has
-    const tIndex = f.mode === "motion" && f.chain != null ? f.chain : f.view;
-    const have = new Set(setFor(f.mode, tIndex).map((i) => `${i.kind}|${i.file}`));
-    const seen = new Set(), earlier = [];
-    const keys = Object.keys(M[f.mode].sets).map((k) => parseInt(k, 10)).filter((k) => k > 0).sort((x, y) => x - y);
-    for (const k of keys) {
-      for (const it of M[f.mode].sets[String(k)]) {
-        const id = `${it.kind}|${it.file}`;
-        if (have.has(id) || seen.has(id)) continue;
-        seen.add(id); earlier.push({ it, at: Math.max(1, it.from | 0) || k });
-      }
-    }
-    if (earlier.length) {
+    // every file used so far: click one to add it to the clip or window being viewed; the ones it has are greyed out
+    {
+      const where = `${word(f.mode)} ${f.view}`, have = new Set(items.map(idOf));
       const box = el("div", "gml-box");
-      box.append(el("div", "t", `OTHER REFERENCES IN THIS ${f.mode === "motion" ? "CHAIN" : "RENDER"} · click one to send it to ${word(f.mode)} ${tIndex}`));
+      box.append(el("div", "t", M.lib.length ? `MEDIA · click one to add it to ${where} · drop files here to keep them for later` : "MEDIA"));
+      const files = (e) => !dragging && Array.from(e.dataTransfer?.types ?? []).includes("Files");
+      box.addEventListener("dragover", (e) => { if (files(e)) box.classList.add("over"); });
+      box.addEventListener("dragleave", (e) => { if (!box.contains(e.relatedTarget)) box.classList.remove("over"); });
+      box.addEventListener("drop", (e) => {
+        box.classList.remove("over");
+        if (!files(e)) return;
+        e.preventDefault(); e.stopPropagation();
+        addToList(e.dataTransfer.files);
+      });
       const strip = el("div", "gml-strip");
-      for (const { it, at } of earlier.slice(0, 24)) {
-        const th = el("div", "gml-th");
-        if (it.kind === "picture" && info[it.file]?.exists !== false) { const img = el("img"); img.src = viewUrl(it.file); img.loading = "lazy"; th.append(img); }
-        else th.textContent = it.kind;
-        th.append(el("span", "", `${word(f.mode)} ${at}`));
-        th.title = `${it.name}: send to ${word(f.mode)} ${tIndex}`;
-        th.addEventListener("click", () => {
-          const set = ownSet(f.mode, tIndex);
-          const limit = LIMITS[it.kind] - (it.kind === "audio" && splitterLinked() ? 1 : 0) - (it.kind === "video" && vLinked() ? 1 : 0);
-          if (set.filter((x) => x.kind === it.kind).length >= limit) { message = `No free ${it.kind} slot in ${word(f.mode)} ${tIndex}.`; render(); return; }
-          set.push({ ...it, from: tIndex });
-          message = "";
-          writeState();
-          render(true);
-        });
+      if (!M.lib.length) strip.append(el("div", "gml-dim gml-drop", "Drop files here to keep them for later. Media you use in a clip shows up here too."));
+      for (const it of M.lib) {
+        const th = el("div", "gml-th"), used = have.has(idOf(it)), missing = info[it.file]?.exists === false;
+        if (it.kind === "picture" && !missing) { const img = el("img"); img.src = viewUrl(it.file); img.loading = "lazy"; th.append(img); }
+        else th.append(el("span", "k", `${it.kind === "video" ? "🎬" : it.kind === "audio" ? "🎵" : "🖼"} ${it.name || it.file}`));
+        if (used) {
+          th.classList.add("used");
+          th.append(el("span", "ck", "✓"));
+          th.title = `${it.name}: already in ${where}. Take it out with the ✕ on its slot.`;
+        } else if (missing) {
+          th.classList.add("missing");
+          th.title = `${it.name}: the file is missing from the input folder.`;
+        } else {
+          th.title = `${it.name}: add to ${where}`;
+          th.addEventListener("click", () => addHere(it));
+        }
+        if (!missing) draggable(th, it, null);
+        if (!usedAnywhere(it)) {
+          const del = el("span", "del", "✕"); del.title = "Take this file off the list. The file itself stays in the input folder.";
+          del.addEventListener("click", (e) => { e.stopPropagation(); M.lib = M.lib.filter((x) => x !== it); writeState(); render(); });
+          th.append(del);
+        }
         strip.append(th);
       }
       box.append(strip);
       inner.append(box);
     }
     if (message) inner.append(el("div", "gml-msg", message));
+    const w = word(f.mode), help = el("div", "gml-help");
+    for (const [k, t] of [["Drag slot → slot", "swap"], ["Drag list → slot", `replace in this ${w}`], ["Shift + drag list → slot", `replace in every ${w}`],
+      ["Drag → All / From box", `add to many ${w}s`], ["✕", `remove from this ${w}`], ["Shift + ✕", `remove from every ${w}`]]) {
+      const c = el("span"); c.append(el("b", "", k), ` ${t}`); help.append(c);
+    }
+    inner.append(help);
 
     sig = signature();
     fit();
-    if (recheck) check(items.map((i) => i.file)).then(() => { if (signature() !== sig) render(); });
+    if (recheck) check([...new Set([...items, ...M.lib].map((i) => i.file))]).then(() => { if (signature() !== sig) render(); });
   }
 
+  // The node's height follows the panel. The panel is only measured once it has its real width: right after a page
+  // refresh it can be laid out very narrow for a moment, its text then wraps into a tall column, and a node that grew
+  // to fit that never came back. On loading, the node is set to the height the panel needs, which also shrinks a node
+  // that was saved too tall; after that it only grows when the panel does.
+  let tall = 300, snug = true, wide = 0;
+  function measure() {
+    const w = root.clientWidth || 0;
+    if (w < 400 && w < (node.size?.[0] || 0) * 0.75) return false;
+    if (inner.offsetHeight) tall = inner.offsetHeight;
+    return !!inner.offsetHeight;
+  }
   function fit() {
     requestAnimationFrame(() => {
-      const need = (inner.offsetHeight || 0) + 70;
-      if (node.size && node.size[1] < need) node.setSize([Math.max(node.size[0], 520), need]);
+      if (!node.graph || !measure()) return;
+      const need = tall + 70;
+      if (node.size && (node.size[1] < need || (snug && node.size[1] > need))) node.setSize([Math.max(node.size[0], 520), need]);
+      snug = false;
       node.graph?.setDirtyCanvas?.(true, true);
     });
   }
+  const sizer = new ResizeObserver(() => { if (root.clientWidth !== wide) { wide = root.clientWidth; fit(); } });     // width only: height is what fit() sets
+  sizer.observe(root);
 
   const domWidget = node.addDOMWidget("geiru_media_panel", "geiru-media", root, {
-    serialize: false, hideOnZoom: false, getMinHeight: () => Math.max(300, (inner.offsetHeight || 300) + 6),
+    serialize: false, hideOnZoom: false, getMinHeight: () => { measure(); return Math.max(300, tall + 6); },
   });
   domWidget.serialize = false;
   node.setSize([Math.max(node.size?.[0] || 0, 600), Math.max(node.size?.[1] || 0, 520)]);
@@ -580,7 +882,8 @@ function mount(node) {
       const f = follow();
       const run = { mode: f.mode, splitter: splitterLinked(), vsplitter: vLinked(), vmute: !!M.vmute };
       if (f.mode === "motion") run.chain = f.chain ?? f.view; else run.count = f.count;
-      return JSON.stringify({ ...M, run });
+      const { lib, ...sent } = M;     // the list is only for the panel: changing it must not make ComfyUI run the node again
+      return JSON.stringify({ ...sent, run });
     };
   }
 
@@ -610,6 +913,7 @@ function mount(node) {
   const configured = node.onConfigure;
   node.onConfigure = function () {
     const r = configured?.apply(this, arguments);
+    snug = true;
     setTimeout(() => { readState(); dropHiddenSockets(); render(true); }, 0);
     return r;
   };
@@ -622,6 +926,7 @@ function mount(node) {
   const removed = node.onRemoved;
   node.onRemoved = function () {
     window.clearInterval(timer);
+    sizer.disconnect();
     return removed?.apply(this, arguments);
   };
 
