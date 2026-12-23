@@ -626,32 +626,249 @@ class GeiruVideoObjectMask:
         return {"ui": {"geiru_mask": [info]}}
 
 
-def compose_layers(clip, layers, start=0.0, end=0.0, fill=False, rotate=0):
-    """The editor's layers as one mask over the kept range (`end` 0 = to the end of the clip): shown layers applied in
-    stack order, bottom first, each adding to or cutting from those below it. Adudeguyman's compose_layers, with
-    fill holes and the turned frame."""
+def _open_packed(annotated):
+    """(metadata, the stored tensor) of a saved mask, still packed."""
+    from safetensors import safe_open
+    path = media_io.resolve(annotated)
+    if not os.path.isfile(path):
+        raise ValueError(f"A layer's mask file is missing ({str(annotated).split(' [')[0]}). Run that layer again.")
+    with safe_open(path, framework="pt") as fh:
+        return fh.metadata() or {}, fh.get_tensor("mask")
+
+
+def mask_frame_png(annotated, frame, width=640):
+    """One frame of a saved mask as a PNG (white, the mask as alpha), the same look as a sprite tile but exact and
+    sharper, for the editor's preview when it stops on a frame. `frame` counts from the start of the video. Only
+    that frame is read from the file. None when the mask has nothing on that frame."""
+    import io
+    from safetensors import safe_open
+    path = media_io.resolve(annotated)
+    if not os.path.isfile(path):
+        return None
+    with safe_open(path, framework="pt") as fh:
+        meta = fh.metadata() or {}
+        sl = fh.get_slice("mask")
+        n = sl.get_shape()[0]
+        at = int(frame) - int(meta.get("start_frame", 0))
+        if at < 0 or at >= n:
+            return None
+        row = sl[at:at + 1]
+    if meta.get("format") == "packed1":
+        m = torch.from_numpy(np.unpackbits(row.numpy(), axis=-1, count=int(meta["width"])).view(bool))[0]
+    else:
+        m = row[0] > 0
+    h, w = m.shape
+    tw = max(16, min(int(width), w)); th = max(1, round(h * tw / w))
+    small = (F.interpolate(m[None, None].float(), size=(th, tw), mode="area")[0, 0] > 0.2).to(torch.uint8).numpy() * 255
+    buf = io.BytesIO()
+    Image.fromarray(np.stack([np.full_like(small, 255), small], axis=-1), "LA").save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def _aligned_part(src, first, n, h, w):
+    """_aligned() for a few frames of an already opened mask, so a long mask is never unpacked whole."""
+    meta, stored = src
+    at = first - int(meta.get("start_frame", 0))
+    idx = torch.arange(at, at + n)
+    inside = (idx >= 0) & (idx < stored.shape[0])
+    out = torch.zeros(n, h, w, dtype=torch.bool)
+    if bool(inside.any()):
+        rows = stored[idx[inside]]
+        if meta.get("format") == "packed1":
+            bm = torch.from_numpy(np.unpackbits(rows.numpy(), axis=-1, count=int(meta["width"])).view(bool))
+        else:
+            bm = rows > 0
+        if tuple(bm.shape[1:]) != (h, w):
+            bm = F.interpolate(bm[:, None].float(), size=(h, w), mode="nearest")[:, 0] > 0.5
+        out[inside] = bm
+    return out
+
+
+def _widen(m, px):
+    """bool [n, h, w] grown by px pixels (a square), on the GPU."""
+    if px <= 0:
+        return m
+    dev = mm.get_torch_device()
+    k = 2 * px + 1
+    out = torch.empty_like(m)
+    for i in range(0, m.shape[0], 16):
+        x = m[i:i + 16].to(dev, torch.float32)[:, None]
+        x = F.max_pool2d(x, (1, k), stride=1, padding=(0, px))
+        x = F.max_pool2d(x, (k, 1), stride=1, padding=(px, 0))
+        out[i:i + 16] = (x[:, 0] > 0.5).to(out.device)
+    return out
+
+
+def _dress(layer, m, px):
+    """A layer's own settings on its frames: fill holes, grow (pixels of the clip; `px` = mask pixels per clip pixel),
+    then invert."""
+    if layer.get("fill_holes"):
+        m = fill_holes(m)
+    m = _widen(m, round(max(0.0, float(layer.get("grow") or 0)) * px))
+    return ~m if layer.get("invert") else m
+
+
+class _MaskOut:
+    """One mask being written a few frames at a time: only the packed bits and the sprite's frames are kept."""
+
+    def __init__(self, n):
+        self.n, self.parts, self.picks, self.hit, self.count, self.cells = n, [], [], 0, 0, 0
+        self.step = -(-n // SPRITE_MAX)
+
+    def add(self, m, at):
+        self.parts.append(pack(m))
+        self.hit += int(m.flatten(1).any(dim=1).sum())
+        self.count += int(m.sum())
+        self.cells += m.numel()
+        idx = [i for i in range(m.shape[0]) if (at + i) % self.step == 0]
+        if idx:
+            self.picks.append(m[idx].clone())
+
+    def packed(self):
+        return torch.cat(self.parts)
+
+    def save(self, w, source, first, how, sprite=True, prefix=""):
+        from safetensors.torch import save_file
+        folder = os.path.join(folder_paths.get_input_directory(), SUBFOLDER)
+        os.makedirs(folder, exist_ok=True)
+        tag = f"{prefix}{_stem(source)}_{uuid.uuid4().hex[:8]}"
+        save_file({"mask": self.packed().contiguous()}, os.path.join(folder, f"{tag}.safetensors"),
+                  metadata={"format": "packed1", "width": str(w), "fps": str(media_io.FPS),
+                            "start_frame": str(first), "source": os.path.basename(str(source).split(" [")[0])})
+        info = {"file": f"{SUBFOLDER}/{tag}.safetensors [input]", "frames": self.n, "hit": self.hit,
+                "share": round(self.count / max(1, self.cells), 4), "how": how}
+        if sprite:
+            sp = _save_sprite(torch.cat(self.picks), folder, tag, SUBFOLDER)
+            sp["step"], sp["start"] = int(self.step), first
+            info["sprite"] = sp
+        return info
+
+
+def compose_layers(clip, layers, start=0.0, end=0.0, fill=False, rotate=0, frame_w=0.0, whole=None):
+    """The editor's layers over the kept range (`end` 0 = to the end of the clip): shown layers applied in stack
+    order, bottom first, each adding to or cutting from those below it. Adudeguyman's compose_layers, with the
+    turned frame and Geiru's per-layer settings.
+
+    Every layer carries its own grow, feather, fill holes, invert and mask fill, and says where it goes (`to`):
+    "both", "latent" (the mask the sampler gets) or "video" (the masked_video output). So this writes
+    - the latent mask (the returned info, as before),
+    - `feathers`: for each feather width in use, the part of the latent mask that gets that soft edge,
+    - `video`: the masked_video's fills, bottom first, one mask per fill; where layers overlap the top one wins.
+      `blocks` = filled as whole 16-pixel blocks, like the latent re-makes it (layers that go to both).
+    `frame_w` is the uncropped frame's width in clip pixels, so grow means pixels of the clip.
+
+    `whole` is the same set of settings for the combined mask, applied on top of the layers' own: fill holes, grow
+    and invert on the latent mask and on everything the masked video covers, a feather on the whole latent mask, and
+    a fill that replaces every layer's ("layers" = leave them). What grow or invert adds to the masked video takes
+    the top fill."""
     w, h, dur = mask_size(clip, rotate)
     first = round(float(start or 0) * media_io.FPS)
     last = round(min(float(end or 0) or dur, dur) * media_io.FPS)
     n = max(1, last - first + 1)
-    out = torch.zeros(n, h, w, dtype=torch.bool)
-    names = []
-    for layer in layers:
-        if not isinstance(layer, dict) or layer.get("visible") is False:
-            continue
-        m = _layer_frames(layer, first, n, h, w)
-        if m is None:
-            continue
-        if layer.get("mode") == "cut":
-            out &= m.logical_not_()
-        else:
-            out |= m
-        names.append(str(layer.get("name") or layer.get("kind")))
+    px = w / float(frame_w) if frame_w and float(frame_w) > 0 else 1.0
+    whole = dict(whole) if isinstance(whole, dict) else {}
     if fill:
-        out = fill_holes(out)
-    if not out.any():
+        whole["fill_holes"] = True
+    shapes = bool(whole.get("fill_holes") or whole.get("invert") or float(whole.get("grow") or 0) > 0)
+    w_feather = round(max(0.0, float(whole.get("feather") or 0)))
+    w_fill = str(whole.get("fill") or "layers")
+    w_colour = str(whole.get("fill_colour") or "#808080") if w_fill == "custom" else ""
+    live = [l for l in layers if isinstance(l, dict) and l.get("visible") is not False]
+    opened = {id(l): _open_packed(l["result"]) for l in live if l.get("kind") == "auto" and l.get("result")}
+    main, feath, groups, order, names = _MaskOut(n), {}, {}, [], []
+    for at in range(0, n, 96):
+        k = min(96, n - at)
+        H = torch.zeros(k, h, w, dtype=torch.bool)
+        fe, gr, seen = {}, {}, []
+        for layer in live:
+            if layer.get("kind") == "auto":
+                m = _aligned_part(opened[id(layer)], first + at, k, h, w) if id(layer) in opened else None
+            else:
+                m = _layer_frames(layer, first + at, k, h, w)
+            if m is None:
+                continue
+            m = _dress(layer, m, px)
+            to = layer.get("to") if layer.get("to") in ("latent", "video") else "both"
+            cut = layer.get("mode") == "cut"
+            if at == 0:
+                names.append(str(layer.get("name") or layer.get("kind")))
+            if to != "video":
+                if cut:
+                    H &= ~m
+                    for v in fe.values():
+                        v &= ~m
+                else:
+                    H |= m
+                    f = round(max(0.0, float(layer.get("feather") or 0)))
+                    if f > 0:
+                        fe[f] = fe.get(f, torch.zeros_like(H)) | m
+            if to != "latent":
+                for v in gr.values():                       # a cut removes it; a layer on top takes its place
+                    v &= ~m
+                if not cut:
+                    how = str(layer.get("fill") or "green")
+                    key = (how, str(layer.get("fill_colour") or "#808080") if how == "custom" else "", to == "both")
+                    gr[key] = gr.get(key, torch.zeros_like(H)) | m
+                    seen = [q for q in seen if q != key] + [key]
+        if shapes:
+            H = _dress(whole, H, px)
+        for v in fe.values():
+            v &= H
+        if w_feather > 0:
+            fe[w_feather] = fe.get(w_feather, torch.zeros_like(H)) | H
+        if gr and (shapes or w_fill != "layers"):
+            if w_fill != "layers":                          # one fill for everything: only blocks / as drawn stay apart
+                merged, order2 = {}, []
+                for key in seen:
+                    k2 = (w_fill, w_colour, key[2])
+                    merged[k2] = merged.get(k2, torch.zeros_like(H)) | gr[key]
+                    order2 = [q for q in order2 if q != k2] + [k2]
+                gr, seen = merged, order2
+            if shapes:
+                U = torch.zeros_like(H)
+                for v in gr.values():
+                    U |= v
+                U2 = _dress(whole, U, px)
+                for v in gr.values():
+                    v &= U2
+                gr[seen[-1]] |= U2 & ~U
+        main.add(H, at)
+        for f, v in fe.items():
+            feath.setdefault(f, _MaskOut(n))
+        for key in seen:
+            if key not in groups:
+                groups[key] = _MaskOut(n)
+            order = [q for q in order if q != key] + [key]
+        for f, out in feath.items():
+            out.add(fe.get(f, torch.zeros_like(H)), at)
+        for key, out in groups.items():
+            out.add(gr.get(key, torch.zeros_like(H)), at)
+    # (a feather width or a fill that first shows up after the first frames would be short by those frames)
+    for out in list(feath.values()) + list(groups.values()):
+        if sum(p.shape[0] for p in out.parts) != n:
+            raise ValueError("Internal: a layer's mask came out the wrong length.")
+    if not main.hit and not any(g.hit for g in groups.values()):
         raise ValueError("The layers don't mask anything on the kept frames.")
-    return save_mask(out, clip, first, "layers: " + ", ".join(names) + (", holes filled" if fill else ""))
+    info = main.save(w, clip, first, "layers: " + ", ".join(names))
+    whole = main.packed()
+    info["feathers"] = []
+    for f, out in sorted(feath.items()):
+        if out.hit:
+            same = torch.equal(out.packed(), whole)
+            info["feathers"].append({"px": f, "file": info["file"] if same else out.save(w, clip, first, "", sprite=False, prefix="f_")["file"]})
+    info["video"] = []
+    for key in order:
+        out = groups[key]
+        if not out.hit:
+            continue
+        g = {"fill": key[0], "colour": key[1], "blocks": key[2]}
+        if torch.equal(out.packed(), whole):
+            g.update(file=info["file"], sprite=info["sprite"])
+        else:
+            saved = out.save(w, clip, first, "", prefix="v_")
+            g.update(file=saved["file"], sprite=saved["sprite"])
+        info["video"].append(g)
+    return info
 
 
 def alpha_mask(clip, alpha, start=0.0, end=0.0, rotate=0, mirror=False, crop=None, invert=False, threshold=0.5, grow=0):

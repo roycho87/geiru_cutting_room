@@ -8,7 +8,7 @@
 // Geiru changes: it belongs to the Geiru Video Splitter (one video, cut into clips), Undo and Redo are buttons (no
 // Ctrl+Z), the mask view shows Roy's expansion (red = the mask, green = how far it grew), Auto Mask runs clip by clip
 // with max objects and object index, a black-and-white mask video can be a layer (Upload alpha mask), fill holes,
-// the mask fill for the masked_video output, Export base video and Save mask preview. Crop to mask and the
+// the mask fill for the masked_video output, Export base video and Export masked video. Crop to mask and the
 // reference options are left out: the clip goes into the latent, and the whole frame is always sampled.
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
@@ -16,6 +16,17 @@ import { api } from "../../scripts/api.js";
 const ROUTE = "/geiru_video";
 const H3_AREA = 768 * 1344;
 const FILLS = ["grey", "black", "white", "green", "blue", "blurred", "custom"];
+const FILL_CSS = { grey: "#808080", black: "#000000", white: "#ffffff", green: "#00ff00", blue: "#0000ff", blurred: "#9aa0aa" };
+const fillCss = (how, colour) => how === "custom" ? (/^#[0-9a-f]{6}$/i.test(colour || "") ? colour : "#808080") : FILL_CSS[how] || FILL_CSS.green;
+/** The saved fills that go to the masked video only, for drawing them in their own colour. */
+function savedExtras(item) {
+  return +item?.mask_v >= 2 ? (item.mask_video || []).filter((g) => !g.blocks && g.sprite).map((g) => ({ sprite: g.sprite, src: g.file, colour: fillCss(g.fill, g.colour) })) : [];
+}
+/** The saved mask strength, 0..1 (1 when none is set). */
+function savedStrength(item) {
+  const v = item?.mask_whole?.strength;
+  return Number.isFinite(+v) && v !== null && v !== undefined && v !== "" ? Math.max(0, Math.min(1, +v / 100)) : 1;
+}
 const HOOKS = {};                       // set by openVideoEditor: what the Geiru Video Splitter node gives the editor
 
 async function postApi(path, init = {}) {
@@ -326,6 +337,10 @@ const CSS = `
 .gve-mkmode .gve-btn.on{border-color:#e86a8a;color:#fff;background:#4a2331;}
 .gve-mkmode .gve-btn:disabled{opacity:.4;cursor:default;}
 .gve-seg button:disabled{opacity:.4;cursor:default;}
+.gve-off{opacity:.38;pointer-events:none;}
+.gve-btn.gve-done,.gve-btn.gve-done:disabled{background:#1d3a2c;border-color:#2f7d57;color:#9be0bb;opacity:1;cursor:default;}
+.gve-btn.gve-busy,.gve-btn.gve-busy:disabled{filter:brightness(.55);opacity:1;cursor:progress;box-shadow:inset 0 2px 5px rgba(0,0,0,.6);}
+.gve-lyrset{border-top:1px solid #2e3440;margin-top:6px;padding-top:6px;display:flex;flex-direction:column;gap:5px;}
 .gve-mkoverlay{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;}
 .gve-mknote{position:absolute;left:8px;bottom:8px;line-height:1.3;padding:2px 7px;border-radius:4px;
   background:rgba(8,10,14,.72);color:#9fe9f2;font-size:calc(10px * var(--gve-fs, 1));pointer-events:auto;
@@ -356,8 +371,15 @@ const CSS = `
 .gve-mkunsaved{font-size:calc(11px * var(--gve-fs, 1));color:#ffb84d;}
 .gve-tmbody{display:flex;align-items:flex-start;gap:12px;}
 .gve-tmleft{flex:1 1 0;min-width:0;}
-.gve-tmside{flex:0 0 calc(420px * var(--gve-fs, 1));max-width:48%;min-width:0;box-sizing:border-box;padding:10px 12px 0 0;}
+.gve-tmside{flex:0 0 calc(420px * var(--gve-fs, 1));max-width:48%;min-width:0;box-sizing:border-box;padding:10px 12px 12px 0;}
 .gve-lyrside{display:flex;flex-direction:column;gap:10px;}
+.gve-tmunder{padding:10px 0 12px 12px;display:flex;flex-direction:column;gap:8px;}
+.gve-actbox .gve-tmfoot.act{padding:0;border:0;margin:0;flex-wrap:wrap;row-gap:6px;}
+.gve-actbox .gve-mkstatus{padding-left:0;}
+.gve-helpbox{display:flex;flex-direction:column;gap:5px;}
+.gve-helpbox .gve-mkhelp,.gve-helpbox .gve-tmkeys{padding:0;}
+.gve-wholebox{display:flex;flex-direction:column;gap:6px;}
+.gve-wholebox .gve-tmfoot{flex-wrap:wrap;row-gap:6px;padding:0;border:0;}
 .gve-lyrcard{position:relative;border:1px solid #2a2f3a;border-radius:8px;background:#1b1f27;padding:8px;}
 .gve-lyrhead{display:flex;align-items:center;gap:6px;margin-bottom:6px;}
 .gve-lyrcap{font-size:calc(10px * var(--gve-fs, 1));color:#8a93a3;text-transform:uppercase;letter-spacing:.06em;font-weight:600;}
@@ -380,7 +402,7 @@ const CSS = `
 .gve-lyrname i{font-style:normal;color:#8b93a1;font-size:calc(10px * var(--gve-fs, 1));}
 .gve-addcut button.add.on,.gve-shownseg button.shown.on{background:#1d3a2a;color:#9be3b4;}
 .gve-addcut button.cut.on{background:#4a2331;color:#f3b3c4;}
-.gve-shownseg button.hidden.on{background:#4a3417;color:#ffc27a;}
+.gve-shownseg button.gve-hid.on{background:#4a3417;color:#ffc27a;}
 .gve-lyrgrip{cursor:grab;color:#6b7484;line-height:1;touch-action:none;user-select:none;font-size:calc(13px * var(--gve-fs, 1));}
 .gve-lyrmenu{position:absolute;right:8px;top:calc(34px * var(--gve-fs, 1));z-index:3;min-width:220px;max-width:calc(100% - 16px);
   background:#20242d;border:1px solid #3a4252;border-radius:7px;box-shadow:0 12px 32px rgba(0,0,0,.5);padding:4px;}
@@ -476,6 +498,13 @@ const CSS = `
    outside the stage and across the toolbar above it — covering the very
    buttons you needed to turn it back. sizeMedia() computes a box that fits,
    and this clip guarantees a mis-measure can never reach the header again. */
+.gve-edges{position:absolute;inset:0;z-index:30;display:flex;gap:4px;background:#000;padding:4px;box-sizing:border-box;}
+.gve-edges[hidden]{display:none;}
+.gve-edge{position:relative;flex:1 1 0;min-width:0;border:2px solid #3a3a3a;border-radius:4px;overflow:hidden;background:#000;display:flex;align-items:center;justify-content:center;}
+.gve-edge.on{border-color:#D4537E;}
+.gve-edge video{max-width:100%;max-height:100%;width:100%;height:100%;object-fit:contain;display:block;}
+.gve-edgecap{position:absolute;left:6px;top:6px;background:rgba(0,0,0,.7);color:#F4C0D1;font:11px/1.2 sans-serif;padding:3px 6px;border-radius:3px;}
+.gve-edge.on .gve-edgecap{color:#fff;background:#D4537E;}
 .gve-tmstage{position:relative;background:#000;line-height:0;overflow:hidden;
   display:flex;align-items:center;justify-content:center;}
 .gve-tmvideo{width:100%;max-height:min(calc(340px * var(--gve-tmw, 1)), 60vh);object-fit:contain;display:block;}
@@ -512,8 +541,8 @@ const CSS = `
   border-radius:6px;padding:2px 5px;font-size:calc(11px * var(--gve-fs, 1));}
 .gve-btn.on{background:#173642;border-color:#4cc3e0;color:#9fe3f5;}
 .gve-tmtimeline{position:relative;padding:8px 14px 4px;}
-.gve-tmclips{position:relative;height:38px;margin-top:5px;}
-.gve-tmclip{position:absolute;height:16px;box-sizing:border-box;border:1.5px solid #D4537E;border-radius:4px;background:rgba(212,83,126,.10);color:#F4C0D1;font:10px/13px sans-serif;padding:0 4px;overflow:hidden;cursor:pointer;white-space:nowrap;}
+.gve-tmclips{position:relative;height:36px;margin:-1px 0 10px;}
+.gve-tmclip{position:absolute;height:23px;box-sizing:border-box;border:1.5px solid #D4537E;border-radius:5px;background:#43222f;box-shadow:0 0 0 2.5px #232323;color:#F4C0D1;font:10px/13px sans-serif;padding:0 4px;overflow:hidden;cursor:pointer;white-space:nowrap;}
 .gve-tmclip.run{background:#D4537E;color:#fff;}
 .gve-tmclip.here{border-color:#fff;}
 .gve-tmwave{display:block;width:100%;height:46px;margin-bottom:2px;}
@@ -939,7 +968,7 @@ class TrimModal {
   }
 
   /** The unsaved-changes dialog: Apply and close, close without applying,
-   *  or keep editing. The loader's mask is applied with Use this mask,
+   *  or keep editing. The loader's mask is applied with Apply these Changes,
    *  which writes the trim and crop too. */
   askClose(what) {
     const done = () => { box.remove(); this.asking = null; };
@@ -977,12 +1006,13 @@ class TrimModal {
     try { this.media?.pause?.(); } catch (e) {}
     this.overlay.remove();
     // let go of the video, so the browser frees what it had loaded and decoded of it
+    this.edgesDrop();
     try { if (this.media) { this.media.removeAttribute("src"); this.media.load?.(); } } catch (e) {}
     this.peaks = null;
   }
 
   /** Write the edits to the item. `keepOpen` stays in the editor (mask
-   *  mode's Use this mask), following the item through the commit. */
+   *  mode's Apply these Changes), following the item through the commit. */
   apply(keepOpen = false) {
     // Resolve to whichever object the panel currently holds: a sync can have
     // replaced it since the modal opened, and writing to the old one would
@@ -1323,12 +1353,73 @@ class TrimModal {
     e.preventDefault();
     e.stopPropagation();               // don't also scrub
     this.drag = which;
+    this.edgesOpen(which);
     this.dragListen();
+  }
+
+  /* ---- the two-up trim view: while an end of the kept part is dragged, the picture shows the kept part's
+   *      first frame and last frame side by side, like a trim monitor ---- */
+
+  edgesOpen(which) {
+    const m = this.media, stage = m?.closest?.(".gve-tmstage");
+    if (!stage || m.tagName !== "VIDEO" || !(m.currentSrc || m.src)) return;
+    clearTimeout(this.edgesTimer);
+    if (!this.edges) {
+      const cell = (name) => {
+        const v = el("video", { muted: true, playsInline: true, preload: "auto" });
+        v.src = m.currentSrc || m.src;
+        const cap = el("span", { class: "gve-edgecap" });
+        const box = el("div", { class: "gve-edge" }, v, cap);
+        const c = { v, cap, box, name, want: null };
+        v.addEventListener("seeked", () => { if (c.want !== null) { const t = c.want; c.want = null; v.currentTime = t; } });
+        v.addEventListener("loadedmetadata", () => { if (c.want !== null) { const t = c.want; c.want = null; v.currentTime = t; } });
+        return c;
+      };
+      const a = cell("first frame"), b = cell("last frame");
+      this.edges = { a, b, el: el("div", { class: "gve-edges" }, a.box, b.box) };
+      stage.append(this.edges.el);
+    }
+    this.edges.el.hidden = false;
+    for (const c of [this.edges.a, this.edges.b]) {                       // mirrored or turned like the picture
+      const quarter = Math.abs(this.rotate || 0) % 180 === 90, w = c.box.clientWidth || 1, h = c.box.clientHeight || 1;
+      c.v.style.transform = `${this.mirror ? "scaleX(-1) " : ""}rotate(${this.rotate || 0}deg)${quarter ? ` scale(${Math.min(w / h, h / w).toFixed(4)})` : ""}`;
+    }
+    this.edges.a.box.classList.toggle("on", which === "s");
+    this.edges.b.box.classList.toggle("on", which === "e");
+    this.edgesShow();
+  }
+
+  /** Put both pictures on the kept part's current ends. A seek already under way is followed by the newest time. */
+  edgesShow() {
+    const E = this.edges; if (!E || E.el.hidden) return;
+    const frame = 1 / (this.item.fps || TRIM_FPS), last = Math.max(this.start, this.end - frame);
+    for (const [c, t] of [[E.a, this.start], [E.b, last]]) {
+      c.cap.textContent = `${c.name} \u00b7 ${t.toFixed(2)} s`;
+      if (c.shown !== undefined && Math.abs(c.shown - t) < 1e-4) continue;
+      c.shown = t;
+      if (c.v.readyState < 1 || c.v.seeking) c.want = t; else c.v.currentTime = t;
+    }
+  }
+
+  edgesClose() {
+    const E = this.edges; if (!E) return;
+    E.el.hidden = true;
+    clearTimeout(this.edgesTimer);
+    this.edgesTimer = setTimeout(() => this.edgesDrop(), 20000);          // kept ready for the next drag, then let go
+  }
+
+  edgesDrop() {
+    const E = this.edges; if (!E) return;
+    clearTimeout(this.edgesTimer);
+    for (const c of [E.a, E.b]) { try { c.v.removeAttribute("src"); c.v.load(); } catch { /* gone already */ } }
+    E.el.remove();
+    this.edges = null;
   }
 
   dragListen() {
     const move = (ev) => this.barMove(ev);
     const up = () => {
+      this.edgesClose();
       this.drag = null;
       window.removeEventListener("mousemove", move);
       window.removeEventListener("mouseup", up);
@@ -1344,6 +1435,7 @@ class TrimModal {
     if (this.drag === "s") this.start = Math.min(t, this.end - 0.1);
     else this.end = Math.max(t, this.start + 0.1);
     this.seek(t);                      // preview follows the handle being moved
+    this.edgesShow();
     this.layoutTimeline();
   }
 
@@ -1387,7 +1479,7 @@ class TrimModal {
         if (r < 0 || l > 100) return null;
         const box = el("div", { class: "gve-tmclip", onclick: () => this.seek(a) }, String(i + 1));
         box.dataset.i = i;
-        Object.assign(box.style, { left: `${Math.max(l, 0)}%`, width: `calc(${Math.min(r, 100) - Math.max(l, 0)}% - 2px)`, top: `${(i % 2) * 19}px` });
+        Object.assign(box.style, { left: `${Math.max(l, 0)}%`, width: `calc(${Math.min(r, 100) - Math.max(l, 0)}% - 2px)`, top: `${(i % 2) * 12}px`, zIndex: String(i + 1) });
         return box;
       }).filter(Boolean));
       lane.hidden = spans.length < 1;
@@ -2005,7 +2097,8 @@ class TrimModal {
               (this.undoBtn = el("button", { class: "gve-btn gve-sm", title: "Undo the last change (on the Mask tab: the last change to the layers)",
                 onclick: () => this.histGo(-1) }, "\u21b6")),
               (this.redoBtn = el("button", { class: "gve-btn gve-sm", title: "Redo",
-                onclick: () => this.histGo(1) }, "\u21b7")))),
+                onclick: () => this.histGo(1) }, "\u21b7"))),
+            this.canMask ? (this.maskUnder = el("div", { class: "gve-tmunder", hidden: true })) : null),
           this.canMask ? (this.maskSide = el("div", { class: "gve-tmside", hidden: true })) : null),
         this.actRow = el("div", { class: "gve-tmfoot act" },
           ...(still ? [] : chips),
@@ -2045,9 +2138,9 @@ class TrimModal {
         still ? el("div", { class: "gve-tmkeys" }, this.opts.aspect > 0
           ? "Drag the box over the part to keep \u00b7 drag a corner to resize \u00b7 esc closes"
           : "Drag a box to crop \u00b7 \u25a3 toggles editing \u00b7 esc closes")
-        : el("div", { class: "gve-tmkeys" },
+        : (this.keysLine = el("div", { class: "gve-tmkeys" },
           "\u2190 \u2192 step a frame (shift = 10) \u00b7 space play \u00b7 " +
-          "[ ] set start/end here \u00b7 home/end jump \u00b7 M mute \u00b7 - / = zoom (or scroll the timeline)")));
+          "[ ] set start/end here \u00b7 home/end jump \u00b7 M mute \u00b7 - / = zoom (or scroll the timeline)"))));
     // Opening straight into crop editing made sense when cropping was the
     // only reason to be here; rotate and size mean it no longer is. Start in
     // whatever state the picture is already in.
@@ -2084,7 +2177,7 @@ class TrimModal {
     const file = live ? "layers" : sprite?.file;
     if (this.maskLayer && this.maskLayer.file !== file) { this.maskLayer.detach(); this.maskLayer = null; }
     if (file && !this.maskLayer) {
-      this.maskLayer = maskOverlay(this.media, this.cropBox, sprite, "fill",
+      this.maskLayer = maskOverlay(this.media, this.cropBox, sprite ? { ...sprite, src: this.item.mask } : sprite, "fill",
         live ? { paint: (...a) => this.masker.paint(...a) } : {});
       this.maskLayer.file = file;
     }
@@ -2120,7 +2213,8 @@ class TrimModal {
     if (on && !this.masker) {
       this.masker = new MaskMode(this);
       this.maskSide.append(this.masker.side);
-      this.maskSlot.append(this.masker.bottom);
+      this.keysHome = this.keysLine?.parentNode || null;
+      this.maskUnder.append(this.masker.wholeBox, this.masker.actBox);
     }
     this.maskOn = on;
     this.masker.syncUndo = () => this.syncHist();
@@ -2128,7 +2222,9 @@ class TrimModal {
     if (on) this.cropMode = false;
     this.cropUI.style.display = on ? "none" : "";
     this.actRow.hidden = on;
-    this.maskSide.hidden = this.maskSlot.hidden = !on;
+    this.maskSide.hidden = this.maskSlot.hidden = this.maskUnder.hidden = !on;
+    // the keyboard line joins the mask's how-to box while the Mask tab is open, and goes back for the Trim tab
+    if (this.keysLine && this.keysHome) (on ? this.masker.bottom : this.keysHome).append(this.keysLine);
     applyEditorSize(this.modal, on);
     this.maskTab.classList.toggle("on", on);
     this.maskTab.textContent = on ? "\u2702 Trim, crop & size" : "\u25d0 Mask";
@@ -2145,7 +2241,7 @@ class TrimModal {
 
 const MASK_NODE = "GeiruVideoObjectMask";
 const MASK_KEYS = ["edit", "mask_box", "mask", "mask_info", "mask_layers", "mask_grow", "mask_range", "keep_audio",
-  "mask_feather", "mask_invert", "mask_crop", "mask_context", "mask_ref_strength", "mask_hide", "mask_blur"];
+  "mask_feather", "mask_invert", "mask_v", "mask_whole", "mask_feathers", "mask_video", "mask_fill_holes", "mask_fill", "mask_fill_colour", "mask_crop", "mask_context", "mask_ref_strength", "mask_hide", "mask_blur"];
 const REF_TOKEN_WARN = 30000;   // matches the Text Encode's warning
 
 /** Reference tokens a loader clip costs when cited, as the Text Encode will
@@ -2243,6 +2339,43 @@ function setOverlay(on) {
 }
 
 const spriteCache = new Map();
+/* The sprites keep at most 300 frames, so a long mask keeps only every Nth one. While the video plays, the preview
+ * uses the nearest kept frame. When it stops on a frame, the exact frame is fetched from ComfyUI and drawn instead
+ * (asked for after the picture has stayed on that frame for a moment, so scrubbing doesn't send a flood). */
+const EMPTY = { empty: true };
+const exactCache = new Map(), exactTimers = new Map();
+function exactFrame(file, frame, redraw) {
+  if (!file || !Number.isFinite(frame) || frame < 0) return null;
+  const key = `${file}|${frame}`, have = exactCache.get(key);
+  if (have) return have.pic || null;                    // a picture, EMPTY (nothing on that frame), or still coming
+  clearTimeout(exactTimers.get(file));
+  exactTimers.set(file, setTimeout(async () => {
+    exactTimers.delete(file);
+    if (exactCache.has(key)) return;
+    const rec = { pic: null };
+    exactCache.set(key, rec);
+    while (exactCache.size > 24) {
+      const k0 = exactCache.keys().next().value; const old = exactCache.get(k0);
+      try { old?.pic?.close?.(); } catch { /* not a bitmap */ }
+      exactCache.delete(k0);
+    }
+    try {
+      const r = await fetch(api.apiURL(`${ROUTE}/mask_frame?file=${encodeURIComponent(file)}&frame=${frame}&w=640`));
+      if (r.status === 204) rec.pic = EMPTY;
+      else if (r.ok) rec.pic = await createImageBitmap(await r.blob());
+      else exactCache.delete(key);
+    } catch { exactCache.delete(key); }
+    if (rec.pic) redraw?.();
+  }, 120));
+  return null;
+}
+/** The sprite tile nearest to frame f (frames from the sprite's start), or -1 outside it. */
+function nearestTile(sprite, f) {
+  const step = sprite.step || 1;
+  if (f < 0 || Math.floor(f / step) >= sprite.count) return -1;
+  return Math.min(sprite.count - 1, Math.round(f / step));
+}
+
 function spriteImage(file) {
   let img = spriteCache.get(file);
   if (!img) { img = new Image(); img.src = viewURL(file); }
@@ -2282,25 +2415,29 @@ function maskOverlay(video, box, sprite, fit, { append = false, onMissing = null
     ctx.clearRect(0, 0, W, H);
     if (!on || (img && (!img.complete || !img.naturalWidth))) return;
     const f = paint ? 0 : Math.round((video.currentTime || 0) * TRIM_FPS) - (sprite.start || 0);
-    const i = paint ? 0 : Math.floor(f / (sprite.step || 1));
+    const i = paint ? 0 : nearestTile(sprite, f);
     let dx = 0, dy = 0, dw = W, dh = H;
     if (fit === "contain") {
       const vw = video.videoWidth || sprite.tw, vh = video.videoHeight || sprite.th;
       const k = Math.min(W / vw, H / vh);
       dw = vw * k; dh = vh * k; dx = (W - dw) / 2; dy = (H - dh) / 2;
     }
-    const covered = paint || (f >= 0 && i < sprite.count);
+    // stopped on a frame: the exact frame, once it has come in
+    const exact = !paint && video.paused && sprite.src ? exactFrame(sprite.src, f + (sprite.start || 0), draw) : null;
+    const covered = paint || (i >= 0 && exact !== EMPTY);
     if (covered) {
       work.width = W; work.height = H;
       const w = work.getContext("2d");
       base.width = W; base.height = H;
-      if (paint) paint(base.getContext("2d"), video.currentTime || 0, dx, dy, dw, dh);
+      if (paint) paint(base.getContext("2d"), video.currentTime || 0, dx, dy, dw, dh, { grown: false });
+      else if (exact) base.getContext("2d").drawImage(exact, dx, dy, dw, dh);
       else base.getContext("2d").drawImage(img, (i % sprite.cols) * sprite.tw, Math.floor(i / sprite.cols) * sprite.th,
         sprite.tw, sprite.th, dx, dy, dw, dh);
       // grow: the mask stamped around a ring of offsets is its dilation
       const g = look.grow && look.frameW ? look.grow * dw / look.frameW : 0;
       const rings = g >= 1 ? [g, g / 2] : [];
-      w.drawImage(base, 0, 0);
+      if (paint) paint(w, video.currentTime || 0, dx, dy, dw, dh, { grown: true });   // each layer with its own grow
+      else w.drawImage(base, 0, 0);
       for (const rad of rings) {
         for (let a = 0; a < 16; a++) w.drawImage(base, rad * Math.cos(a * Math.PI / 8), rad * Math.sin(a * Math.PI / 8));
       }
@@ -2341,6 +2478,37 @@ function maskOverlay(video, box, sprite, fit, { append = false, onMissing = null
         tc.fillRect(0, 0, W, H);
         ctx.drawImage(tint, 0, 0);
       }
+    }
+    // mask strength below 100%: the latent mask is drawn fainter, and says so
+    const strength = Number.isFinite(look.strength) ? Math.max(0, Math.min(1, look.strength)) : 1;
+    if (strength < 1) {
+      ctx.globalCompositeOperation = "destination-in";
+      ctx.fillStyle = `rgba(0,0,0,${0.2 + 0.8 * strength})`;
+      ctx.fillRect(0, 0, W, H);
+      ctx.globalCompositeOperation = "source-over";
+      const text = `mask strength ${Math.round(strength * 100)}%`, fs = Math.max(10, Math.round(Math.min(W, H) / 28));
+      ctx.font = `600 ${fs}px sans-serif`;
+      const tw = ctx.measureText(text).width;
+      ctx.fillStyle = "rgba(0,0,0,.65)"; ctx.fillRect(dx + 6, dy + 6, tw + 10, fs + 8);
+      ctx.fillStyle = "#ffd27a"; ctx.textBaseline = "top"; ctx.fillText(text, dx + 11, dy + 10);
+    }
+    // what only the masked video gets, in its own fill colour
+    look.fills?.(ctx, video.currentTime || 0, dx, dy, dw, dh);
+    for (const x of look.extras || []) {
+      const im = spriteImage(x.sprite.file);
+      if (!im.complete || !im.naturalWidth) { im.addEventListener("load", draw, { once: true }); continue; }
+      const xf = Math.round((video.currentTime || 0) * TRIM_FPS) - (x.sprite.start || 0), xi = nearestTile(x.sprite, xf);
+      const xe = video.paused && x.src ? exactFrame(x.src, xf + (x.sprite.start || 0), draw) : null;
+      if (xi < 0 || xe === EMPTY) continue;
+      const tint = document.createElement("canvas");
+      tint.width = W; tint.height = H;
+      const tc = tint.getContext("2d");
+      if (xe) tc.drawImage(xe, dx, dy, dw, dh);
+      else tc.drawImage(im, (xi % x.sprite.cols) * x.sprite.tw, Math.floor(xi / x.sprite.cols) * x.sprite.th, x.sprite.tw, x.sprite.th, dx, dy, dw, dh);
+      tc.globalCompositeOperation = "source-in";
+      tc.fillStyle = x.colour;
+      tc.fillRect(0, 0, W, H);
+      ctx.globalAlpha = 0.85; ctx.drawImage(tint, 0, 0); ctx.globalAlpha = 1;
     }
     if (look.cropBox) {
       const c = look.cropBox;
@@ -2417,6 +2585,9 @@ function sentFrame(item, crop = item.crop, resize = item.resize) {
 /** How a saved mask is shaped for the edit, for drawing it (no crop box: that
  *  needs the mask itself, and mask mode draws it). */
 function itemLook(item, crop = item.crop, resize = item.resize) {
+  if (+item.mask_v >= 2) {            // layers carry their own settings, and they are already in the saved mask
+    return { grow: 0, frameW: sentFrame(item, crop, resize).W / (crop?.w ?? 1), invert: false, extras: savedExtras(item), strength: savedStrength(item) };
+  }
   return { grow: Number.isFinite(+item.mask_grow) ? +item.mask_grow : 25,
     frameW: sentFrame(item, crop, resize).W / (crop?.w ?? 1), invert: !!item.mask_invert };
 }
@@ -2455,7 +2626,7 @@ async function samCheckpoints() {
    first. The kinds: Auto Mask (SAM 3.1, run
    through the queue), keyframed ellipses, rectangles and polygons, and brush
    strokes. The layers are kept on the clip (mask_layers) and drawn here live;
-   Use this mask has object_mask.compose_layers draw them into the one mask the
+   Apply these Changes has object_mask.compose_layers draw them into the one mask the
    edit uses. Everything is stored against the source frame (no crop, no
    mirror) in source seconds, like the dots always were. The shape keyframing
    follows BISAM20's Animated Mask Editor,
@@ -2628,6 +2799,22 @@ class MaskMode {
     this.fillHoles = item.mask_fill_holes !== false;
     this.fill = FILLS.includes(item.mask_fill) ? item.mask_fill : "green";
     this.fillColour = /^#[0-9a-f]{6}$/i.test(item.mask_fill_colour || "") ? item.mask_fill_colour : "#808080";
+    // Every layer has its own grow, feather, fill holes, invert and fill. A mask saved before that had one set for
+    // the whole mask: hand it to each layer, so it looks the same until it is changed.
+    if (item.mask && !(+item.mask_v >= 2)) {
+      for (const l of this.layers) {
+        if (l.grow !== undefined || l.to !== undefined) continue;
+        Object.assign(l, { grow: this.grow, feather: this.feather, fill_holes: this.fillHoles, fill: this.fill, fill_colour: this.fillColour,
+          invert: this.invert && this.layers.length === 1 });
+      }
+    }
+    // The combined mask's own settings go on top of the layers'. They start at no effect.
+    const wh = +item.mask_v >= 2 && item.mask_whole && typeof item.mask_whole === "object" ? item.mask_whole : {};
+    this.grow = Math.max(0, +wh.grow || 0); this.feather = Math.max(0, +wh.feather || 0);
+    this.invert = !!wh.invert; this.fillHoles = !!wh.fill_holes;
+    this.strength = Math.round(savedStrength({ mask_whole: wh }) * 100);
+    this.fill = FILLS.includes(wh.fill) ? wh.fill : "layers";
+    this.fillColour = /^#[0-9a-f]{6}$/i.test(wh.fill_colour || "") ? wh.fill_colour : "#808080";
     this.redos = [];
     this.build();
     this.syncHide();
@@ -2708,12 +2895,15 @@ class MaskMode {
         onclick: (e) => { e.preventDefault(); e.stopPropagation(); put(get() + d * step); } }, text);
       return { el: el("span", { class: "gve-mklbl", title }, label, input, val, pm("−", -1), pm("+", 1)), input, val, unit, digits };
     };
-    this.growS = slider("grow", "Widen the mask so edges and shadows are replaced too", 0, 300, 4,
+    this.growS = slider("grow", "Widen the combined mask by this many pixels of the clip, on top of each layer's own grow. 0 = no effect.", 0, 300, 4,
       () => this.grow, (v) => { this.grow = v; this.refresh(); });
     this.featherS = slider("feather", "Soft edge: the regenerated area fades into the kept footage over this width, " +
       "so there's no hard seam. It's rounded up to whole 16-pixel latent cells at the sampling size, so any " +
       "feather is at least one cell. The inside stays fully regenerated.", 0, 150, 4,
       () => this.feather, (v) => { this.feather = v; });
+    this.strengthS = slider("strength", "How strongly MiniMax re-makes the masked area. 100% = fully re-made (the normal mask). " +
+      "Lower keeps part of the original picture there. 0% = the mask does nothing. The preview draws the mask fainter and shows the number when it's under 100%.",
+      0, 100, 5, () => this.strength, (v) => { this.strength = v; this.refresh(); }, "%");
     this.contextS = slider("context", "How much of the surroundings the crop keeps around the mask. More matches the " +
       "lighting and colour better; less gives the masked area more detail.", 1.25, 3, 0.25,
       () => this.context, (v) => { this.context = v; this.refresh(); }, "×", 2);
@@ -2752,56 +2942,58 @@ class MaskMode {
     this.status = el("div", { class: "gve-mkstatus" });
     this.unsaved = el("span", { class: "gve-mkunsaved" }, "● unsaved changes");
     this.useBtn = el("button", { class: "gve-btn gve-sm primary",
-      title: "Save this mask onto the video. All the layers are joined into one mask, and the node uses it from the next run. The trim and crop you set on the other tab are saved too. The editor stays open.", onclick: () => this.use() }, "Use this mask");
+      title: "Save this mask onto the video. All the layers are joined into one mask, and the node uses it from the next run. The trim and crop you set on the other tab are saved too. The editor stays open.", onclick: () => this.use() }, "Apply these Changes");
     this.clearBtn = armTwice(el("button", { class: "gve-btn gve-sm gve-danger",
-      title: "Take the saved mask off the video (click twice). The layers stay here, so you can save it again." }, "Clear mask"),
-      "Click again to clear", () => this.clear());
+      title: "Take the saved mask off the video, so the node runs with no mask (click twice). Your layers stay here: Apply these Changes puts the mask back." }, "Remove mask from video"),
+      "Click again to remove", () => this.clear());
     this.overBtn = armTwice(el("button", { class: "gve-btn gve-sm",
-      title: "Delete every layer and put the settings back to their defaults (click twice)." }, "↺ Start over"),
-      "Click again to start over", () => this.startOver());
+      title: "Delete every layer and put the mask settings back to their defaults (click twice). The mask already saved on the video stays until you press Apply these Changes. Undo brings the layers back." }, "Delete all layers"),
+      "Click again to delete", () => this.startOver());
 this.fillIn = el("input", { type: "checkbox", checked: this.fillHoles,
       onchange: (e) => { this.fillHoles = e.target.checked; this.dirty = true; this.syncFoot(); } });
     this.fillSel = el("select", { class: "gve-mkckpt",
-      onchange: (e) => { this.fill = e.target.value; this.dirty = true; this.syncFill(); this.syncFoot(); } },
-      FILLS.map((v) => el("option", { value: v, selected: v === this.fill }, v === "custom" ? "custom colour" : v)));
+      onchange: (e) => { this.fill = e.target.value; this.dirty = true; this.syncFill(); this.syncFoot(); this.redraw(); } },
+      ["layers", ...FILLS].map((v) => el("option", { value: v, selected: v === this.fill }, v === "custom" ? "custom colour" : v === "layers" ? "each layer's own" : v)));
     this.fillPick = el("input", { type: "color", value: this.fillColour, title: "The custom colour",
-      oninput: (e) => { this.fillColour = e.target.value; this.dirty = true; this.syncFill(); this.syncFoot(); } });
+      oninput: (e) => { this.fillColour = e.target.value; this.dirty = true; this.syncFill(); this.syncFoot(); this.redraw(); } });
     this.fillSwatch = el("span", { class: "gve-fillsw" });
     const job = (label, title, kind) => el("button", { class: "gve-btn gve-sm", title,
       onclick: async (e) => {
-        if (kind === "preview" && this.needsSave()) { this.say("Press Use this mask first, so the preview shows this mask.", true); return; }
+        if (kind !== "base" && this.needsSave()) { this.say("Press Apply these Changes first, so the file shows this mask.", true); return; }
         const b = e.currentTarget; b.disabled = true;
-        try { this.say(await HOOKS.exportVideo(kind, (t) => this.say(t))); }
+        try { this.say(await (kind === "clips" ? HOOKS.exportClips : HOOKS.exportVideo)(kind, (t) => this.say(t))); }
         catch (err) { this.say(err.message, true); }
         finally { b.disabled = false; }
       } }, label);
-    this.bottom = el("div", { class: "gve-mkui" },
+    // the combined mask's settings: their own box, which sits under the transport buttons beside the layers
+    this.wholeBox = el("div", { class: "gve-lyrcard gve-wholebox" },
       el("div", { class: "gve-tmfoot" },
         el("span", { class: "gve-lyrcap" }, "Mask settings"),
-        el("span", { class: "gve-mkhint" }, "for the combined mask")),
-      el("div", { class: "gve-tmfoot" }, this.growS.el, this.featherS.el,
-        el("label", { class: "gve-mklbl", title: "Fill any holes inside the mask, on every frame, so nothing inside the masked area is left out. Done when you press Use this mask." }, this.fillIn, "fill holes"),
-        el("label", { class: "gve-mklbl", title: "Flip the mask: what you masked is kept and everything else is re-made. Use it to keep a person and change the background. Grow then keeps a margin around them." }, this.invertIn, "invert")),
-      el("div", { class: "gve-tmfoot" },
-        el("label", { class: "gve-mklbl", title: "The colour that covers the masked area in the node's masked_video output. Use masked_video as a reference when the reference shouldn't show the thing being replaced. The video output is never covered." },
-          "mask fill", this.fillSel), this.fillPick, this.fillSwatch,
-        el("span", { class: "gve-mkhint" }, "for the masked_video output")),
-      this.status,
+        el("span", { class: "gve-mkhint" }, "for the combined mask, on top of each layer's own settings")),
+      el("div", { class: "gve-tmfoot" }, this.growS.el, this.featherS.el, this.strengthS.el,
+        el("label", { class: "gve-mklbl", title: "Fill any holes inside the combined mask, on every frame. Done when you press Apply these Changes, so the preview doesn't show it." }, this.fillIn, "fill holes"),
+        el("label", { class: "gve-mklbl", title: "Flip the combined mask: what the layers cover is kept and everything else is re-made." }, this.invertIn, "invert"),
+        el("label", { class: "gve-mklbl", title: "One fill for everything in the masked_video output, in place of each layer's own fill. Leave it on each layer's own to use the layers' fills." },
+          "mask fill", this.fillSel), this.fillPick, this.fillSwatch));
+    // the buttons (and what they report) sit under the mask settings box, not along the bottom
+    this.actBox = el("div", { class: "gve-mkui gve-actbox" },
       el("div", { class: "gve-tmfoot act" },
-        job("Export base video", "Save the kept video as one clean file, trimmed, cropped and sized as it is here, to mask it " +
-          "somewhere else. Goes to output/geiru_video_exports/.", "base"),
-        job("Save mask preview", "Save the kept video with the mask drawn on it (red = your mask, green = how far it grew). " +
-          "Goes to output/geiru_video_exports/.", "preview"),
+        job("Export masked video", "Save the kept video with the masked areas filled in, the same as the node's masked_video output. " +
+          "Goes to output/geiru_video_exports/.", "masked"),
+        job("Export masked clips", "Cut every clip, like Split and save on the node, but with the masked areas filled in. " +
+          "Uses the node's clip length, overlap and split name. Goes to output/prepped_video/<split_name>_masked/.", "clips"),
         this.overBtn, this.clearBtn,
         el("span", { class: "gve-tmspace" }),
-        this.unsaved, this.useBtn,
+        this.useBtn,
         el("button", { class: "gve-btn gve-sm", title: "Close the editor", onclick: () => h.tryClose() }, "Close")),
+      this.status);
+    // the how-to lines: their own box under the buttons
+    this.bottom = el("div", { class: "gve-lyrcard gve-helpbox" },
       el("div", { class: "gve-mkhelp" },
-        "Only the masked area is re-made; the rest of the picture is kept. Describe the finished " +
-        "clip in your prompt, including what the masked area becomes. When removing something, describe what's " +
-        "there instead and don't name what you removed."),
-      el("div", { class: "gve-mkhelp" }, "Clicks and drags on the video work on the selected layer · " +
-        "Del deletes the key at the playhead · Enter closes a polygon, Esc cancels it"));
+        "Only the masked area is re-made. In your prompt, describe the finished clip, including what the masked area becomes. Don't name what you removed."),
+      el("div", { class: "gve-mkhelp" }, "Click and drag on the video to edit the selected layer \u00b7 Del removes the key at the playhead \u00b7 " +
+        "Enter closes a polygon \u00b7 Esc cancels"));
+    this.side.append(this.bottom);                    // on the right, under the layer's own panel
     this.syncFill();
     this.syncCrop();
     this.renderAll();
@@ -2843,7 +3035,7 @@ this.fillIn = el("input", { type: "checkbox", checked: this.fillHoles,
     this.say("Undone.");
   }
 
-  /** A change to the layers: undoable, unsaved until Use this mask. */
+  /** A change to the layers: undoable, unsaved until Apply these Changes. */
   change(fn) {
     this.pushUndo();
     fn();
@@ -2860,7 +3052,8 @@ this.fillIn = el("input", { type: "checkbox", checked: this.fillHoles,
   /** An empty layer of `kind`, numbered after the others of its kind. */
   newLayer(kind) {
     const n = this.layers.filter((l) => l.kind === kind).length;
-    const layer = { id: layerId(), kind, name: LAYER_KIND[kind].name + (n ? ` ${n + 1}` : ""), mode: "add", visible: true };
+    const layer = { id: layerId(), kind, name: LAYER_KIND[kind].name + (n ? ` ${n + 1}` : ""), mode: "add", visible: true,
+      to: "both", grow: 0, feather: 0, fill_holes: false, invert: false, fill: "green", fill_colour: "#808080" };
     if (kind === "auto") Object.assign(layer, { text: "", marks: [], runMode: "replace", everyFrame: false });
     else if (kind === "brush") layer.strokes = [];
     else Object.assign(layer, { keys: [], motion: "smooth" });
@@ -2970,7 +3163,7 @@ this.fillIn = el("input", { type: "checkbox", checked: this.fillHoles,
         el("span", { class: "gve-lyrbadge", style: { color: k.color } }, k.badge),
         el("button", { class: "gve-lyrname", onclick: () => this.select(layer.id),
           ondblclick: () => { this.nameInput?.focus(); this.nameInput?.select(); } },
-          el("b", {}, layer.name), el("i", {}, this.subText(layer))),
+          el("b", {}, layer.name), el("i", {}, this.subText(layer) + (layer.to === "latent" ? " · latent mask only" : layer.to === "video" ? " · masked video only" : ""))),
         el("span", { class: "gve-seg gve-addcut" },
           el("button", { class: "add" + (layer.mode !== "cut" ? " on" : ""), title: "Add: this layer's area is part of the mask.",
             onclick: (e) => { e.stopPropagation(); if (layer.mode === "cut") this.change(() => { layer.mode = "add"; }); } }, "Add"),
@@ -3002,8 +3195,53 @@ this.fillIn = el("input", { type: "checkbox", checked: this.fillHoles,
           onclick: () => { if (layer.mode !== "cut") this.change(() => { layer.mode = "cut"; }); } }, "Cut")));
     const body = layer.kind === "auto" ? this.autoPanel(layer) : layer.kind === "brush" ? this.brushPanel(layer)
       : this.shapePanel(layer);
-    setKids(this.panel, [head, ...body]);
+    setKids(this.panel, [head, ...body, this.dressPanel(layer)]);
     this.syncHere();
+  }
+
+  /** The layer's own settings: where it goes, and its grow, feather, fill holes, invert and mask fill. */
+  dressPanel(layer) {
+    const to = layer.to === "latent" || layer.to === "video" ? layer.to : "both", cut = layer.mode === "cut";
+    const fill = FILLS.includes(layer.fill) ? layer.fill : "green";
+    const colour = /^#[0-9a-f]{6}$/i.test(layer.fill_colour || "") ? layer.fill_colour : "#808080";
+    const seg = el("span", { class: "gve-seg gve-toseg" }, [
+      ["both", "both", "This layer goes into the latent mask (what MiniMax re-makes) and into the masked_video output."],
+      ["latent", "latent mask only", "This layer only goes into the latent mask: MiniMax re-makes this area, and the masked_video output is left clean here."],
+      ["video", "masked video only", "This layer only covers the masked_video output. MiniMax keeps this area as filmed."],
+    ].map(([v, text, title]) => el("button", { class: v === to ? "on" : "", title,
+      onclick: () => { if (v !== to) this.change(() => { layer.to = v; }); } }, text)));
+    const num = (label, key, max, title, off) => {
+      const box = pmBox({ value: Math.max(0, +layer[key] || 0), min: 0, max, step: 4, unit: "px", label,
+        before: () => this.pushUndo(),
+        onset: (v) => { layer[key] = v; this.dirty = true; this.redraw(); this.syncFoot(); } });
+      box.input.disabled = !!off;
+      return el("label", { class: "gve-mklbl" + (off ? " gve-off" : ""), title }, label, box.el);
+    };
+    const check = (label, key, title) => el("label", { class: "gve-mklbl", title },
+      el("input", { type: "checkbox", checked: !!layer[key], onchange: (e) => this.change(() => { layer[key] = e.target.checked; }) }), label);
+    const noFill = cut || to === "latent";
+    const sel = el("select", { class: "gve-mkckpt", disabled: noFill,
+      onchange: (e) => this.change(() => { layer.fill = e.target.value; }) },
+      FILLS.map((v) => el("option", { value: v, selected: v === fill }, v === "custom" ? "custom colour" : v)));
+    const pick = el("input", { type: "color", value: colour, title: "The custom colour", disabled: noFill,
+      style: { display: fill === "custom" ? "" : "none" },
+      onchange: (e) => this.change(() => { layer.fill_colour = e.target.value; }) });
+    const sw = el("span", { class: "gve-fillsw", title: fill === "blurred" ? "blurred" : fillCss(fill, colour) });
+    sw.style.background = fill === "blurred" ? "repeating-linear-gradient(45deg,#666 0 3px,#999 3px 6px)" : fillCss(fill, colour);
+    return el("div", { class: "gve-lyrset" },
+      el("div", { class: "gve-lyrrowctl" }, el("span", { class: "gve-lyrcap" }, "Layer settings"),
+        el("span", { class: "gve-mkhint" }, "goes to"), seg),
+      el("div", { class: "gve-lyrrowctl" },
+        num("grow", "grow", 300, "Widen this layer by this many pixels of the clip, so edges and shadows are covered too. 0 = as drawn."),
+        num("feather", "feather", 150, "Soft edge on the latent mask: the re-made area fades into the kept picture over this width. " +
+          "MiniMax works in 16-pixel blocks, so it rounds up to whole blocks. 0 = a hard edge. Only for layers that add to the latent mask.",
+          cut || to === "video"),
+        check("fill holes", "fill_holes", "Fill any holes inside this layer, on every frame. Done when you press Apply these Changes, so the preview doesn't show it."),
+        check("invert", "invert", "Flip this layer: everything except its shape. Use it to keep a person and change the background.")),
+      el("div", { class: "gve-lyrrowctl" + (noFill ? " gve-off" : "") },
+        el("label", { class: "gve-mklbl", title: "What covers this layer's area in the masked_video output. Where layers overlap, the top one wins." },
+          "mask fill", sel), pick, sw,
+        el("span", { class: "gve-mkhint" }, "for the masked_video output")));
   }
 
   /** Upload alpha mask: pick a black-and-white mask video; it becomes a layer like an Auto Mask's result. */
@@ -3015,6 +3253,7 @@ this.fillIn = el("input", { type: "checkbox", checked: this.fillHoles,
       if (!file) return;
       const n = this.layers.filter((l) => l.alpha).length;
       const layer = { id: layerId(), kind: "auto", alpha: true, name: "Alpha mask" + (n ? ` ${n + 1}` : ""), mode: "add", visible: true,
+        to: "both", grow: 0, feather: 0, fill_holes: false, invert: false, fill: "green", fill_colour: "#808080",
         text: "", marks: [], alphaName: file.name, alphaInvert: false, alphaThreshold: 0.5, alphaGrow: 0 };
       this.say(`Uploading ${file.name}…`);
       try {
@@ -3045,7 +3284,7 @@ this.fillIn = el("input", { type: "checkbox", checked: this.fillHoles,
       Object.assign(target, { result: info.file, stale: false,
         result_info: { hit: info.hit, frames: info.frames, how: info.how, sprite: info.sprite } });
       this.dirty = true;
-      this.say(`${target.name}: white on ${info.hit} of ${info.frames} frames. Scrub to check it, then Use this mask.`);
+      this.say(`${target.name}: white on ${info.hit} of ${info.frames} frames. Scrub to check it, then Apply these Changes.`);
     } catch (err) {
       this.say(`Couldn't read the mask video: ${err.message}`, true);
     } finally {
@@ -3180,7 +3419,7 @@ this.fillIn = el("input", { type: "checkbox", checked: this.fillHoles,
     });
     this.hereSeg = el("span", { class: "gve-seg gve-shownseg" },
       el("button", { class: "shown", onclick: () => this.setShown(layer, true) }, "Shown"),
-      el("button", { class: "hidden", onclick: () => this.setShown(layer, false) }, "Hidden"));
+      el("button", { class: "gve-hid", onclick: () => this.setShown(layer, false) }, "Hidden"));
     const motion = MOTION_HINT[layer.motion] ? layer.motion : "smooth";
     this.rotBox = pmBox({ value: 0, min: -180, max: 180, step: 1, unit: "°", label: "Rotation",
       before: () => this.pushUndo(),
@@ -3273,7 +3512,7 @@ this.fillIn = el("input", { type: "checkbox", checked: this.fillHoles,
     const s = shapeAt(layer, t, true);
     if (this.hereSeg && s) {
       this.hereSeg.querySelector(".shown").classList.toggle("on", !s.off);
-      this.hereSeg.querySelector(".hidden").classList.toggle("on", !!s.off);
+      this.hereSeg.querySelector(".gve-hid").classList.toggle("on", !!s.off);
     }
     if (this.rotInput && s && document.activeElement !== this.rotInput) {
       this.rotBox.show(Math.round(s.rot));
@@ -3588,21 +3827,78 @@ this.fillIn = el("input", { type: "checkbox", checked: this.fillHoles,
 
   /* ---- drawing ------------------------------------------------------- */
 
-  /** The layers at time t, white on transparent, for the mask overlay: shown
-   *  layers from the bottom of the stack up, Add painting and Cut erasing. */
-  paint(b, t, dx, dy, dw, dh) {
-    const W = b.canvas.width, H = b.canvas.height;
-    const tmp = this.tmp || (this.tmp = document.createElement("canvas"));
-    if (tmp.width !== W || tmp.height !== H) { tmp.width = W; tmp.height = H; }
-    const c = tmp.getContext("2d");
+  /** The latent mask's layers at time t, white on transparent, for the mask overlay: shown layers from the bottom
+   *  of the stack up, Add painting and Cut erasing, each with its own grow (when `grown`) and invert. Layers that
+   *  only go to the masked video are drawn by paintFills. */
+  paint(b, t, dx, dy, dw, dh, { grown = true } = {}) {
+    const tmp = this.scratch(b.canvas);
+    const c = tmp.getContext("2d"), fw = this.look().frameW;
     for (const layer of this.layers) {
-      if (layer.visible === false) continue;
-      c.clearRect(0, 0, W, H);
+      if (layer.visible === false || layer.to === "video") continue;
+      c.clearRect(0, 0, tmp.width, tmp.height);
       if (!this.paintLayer(c, layer, frameTime(t), dx, dy, dw, dh)) continue;
+      // (an inverted layer is always drawn grown: red-inside-green only reads right the normal way round)
+      this.dress(tmp, layer, (grown || layer.invert || this.invert) && fw ? (+layer.grow || 0) * dw / fw : 0, dx, dy, dw, dh);
       b.globalCompositeOperation = layer.mode === "cut" ? "destination-out" : "source-over";
       b.drawImage(tmp, 0, 0);
     }
     b.globalCompositeOperation = "source-over";
+    // the combined mask's own grow and invert, on top
+    if (this.invert || (grown && this.grow > 0)) this.dress(b.canvas, { invert: this.invert }, (grown || this.invert) && fw ? this.grow * dw / fw : 0, dx, dy, dw, dh);
+  }
+
+  scratch(like, key = "tmp") {
+    const t = this[key] || (this[key] = document.createElement("canvas"));
+    if (t.width !== like.width || t.height !== like.height) { t.width = like.width; t.height = like.height; }
+    return t;
+  }
+
+  /** A painted layer with its own settings: grown by g screen pixels (stamped around a ring), then inverted. */
+  dress(tmp, layer, g, dx, dy, dw, dh) {
+    const c = tmp.getContext("2d");
+    c.globalCompositeOperation = "source-over";
+    if (g >= 1) {
+      const src = this.scratch(tmp, "tmp2"), sc = src.getContext("2d");
+      sc.clearRect(0, 0, src.width, src.height);
+      sc.drawImage(tmp, 0, 0);
+      for (const rad of [g, g / 2]) {
+        for (let a = 0; a < 16; a++) c.drawImage(src, rad * Math.cos(a * Math.PI / 8), rad * Math.sin(a * Math.PI / 8));
+      }
+    }
+    if (layer.invert) {
+      c.globalCompositeOperation = "xor";
+      c.fillStyle = "#fff";
+      c.fillRect(dx, dy, dw, dh);
+      c.globalCompositeOperation = "source-over";
+    }
+  }
+
+  /** The layers that only go to the masked video, in their own fill colour, straight onto the overlay. A layer
+   *  above them that also covers the video (or cuts) takes their place, as it will in the masked_video output. */
+  paintFills(ctx, t, dx, dy, dw, dh) {
+    if (!this.layers.some((l) => l.visible !== false && l.to === "video" && l.mode !== "cut")) return;
+    const acc = this.scratch(ctx.canvas, "acc"), a = acc.getContext("2d");
+    a.globalCompositeOperation = "source-over";
+    a.clearRect(0, 0, acc.width, acc.height);
+    const tmp = this.scratch(ctx.canvas), c = tmp.getContext("2d"), fw = this.look().frameW;
+    for (const layer of this.layers) {
+      if (layer.visible === false || layer.to === "latent") continue;
+      c.clearRect(0, 0, tmp.width, tmp.height);
+      if (!this.paintLayer(c, layer, frameTime(t), dx, dy, dw, dh)) continue;
+      this.dress(tmp, layer, fw ? (+layer.grow || 0) * dw / fw : 0, dx, dy, dw, dh);
+      a.globalCompositeOperation = "destination-out";
+      a.drawImage(tmp, 0, 0);
+      if (layer.mode !== "cut" && layer.to === "video") {
+        c.globalCompositeOperation = "source-in";
+        c.fillStyle = this.fill === "layers" ? fillCss(layer.fill, layer.fill_colour) : fillCss(this.fill, this.fillColour);
+        c.fillRect(0, 0, tmp.width, tmp.height);
+        c.globalCompositeOperation = "source-over";
+        a.globalCompositeOperation = "source-over";
+        a.drawImage(tmp, 0, 0);
+      }
+    }
+    a.globalCompositeOperation = "source-over";
+    ctx.globalAlpha = 0.85; ctx.drawImage(acc, 0, 0); ctx.globalAlpha = 1;
   }
 
   paintLayer(c, layer, t, dx, dy, dw, dh) {
@@ -3616,9 +3912,11 @@ this.fillIn = el("input", { type: "checkbox", checked: this.fillHoles,
         img.addEventListener("load", () => this.redraw(), { once: true });
         return false;
       }
-      const f = Math.round(t * TRIM_FPS) - (sp.start || 0), i = Math.floor(f / (sp.step || 1));
-      if (f < 0 || i >= sp.count) return false;
-      c.drawImage(img, (i % sp.cols) * sp.tw, Math.floor(i / sp.cols) * sp.th, sp.tw, sp.th, dx, dy, dw, dh);
+      const f = Math.round(t * TRIM_FPS) - (sp.start || 0), i = nearestTile(sp, f);
+      const ex = this.host.media?.paused && layer.result ? exactFrame(layer.result, f + (sp.start || 0), () => this.redraw()) : null;
+      if (i < 0 || ex === EMPTY) return false;
+      if (ex) c.drawImage(ex, dx, dy, dw, dh);
+      else c.drawImage(img, (i % sp.cols) * sp.tw, Math.floor(i / sp.cols) * sp.th, sp.tw, sp.th, dx, dy, dw, dh);
       return true;
     }
     if (layer.kind === "brush") {
@@ -3759,7 +4057,7 @@ this.fillIn = el("input", { type: "checkbox", checked: this.fillHoles,
     const box = this.cropOn && !this.invert ? this.cropBox : null;
     let scale = Math.min(1, Math.sqrt(budget / Math.max(1, W * H)));
     if (box) scale = Math.min(4, Math.sqrt(budget / Math.max(1, box.w / c.w * W * box.h / c.h * H)));
-    return { grow: this.grow, frameW: W / c.w, invert: this.invert, cropBox: box,
+    return { grow: 0, frameW: W / c.w, invert: false, cropBox: box, fills: (...a) => this.paintFills(...a), strength: this.strength / 100,
       block: this.host.showRegen ? 16 : 0, expansion: this.host.viewExp !== false };
   }
 
@@ -3830,6 +4128,7 @@ this.fillIn = el("input", { type: "checkbox", checked: this.fillHoles,
     const c = { grey: "#808080", black: "#000", white: "#fff", green: "#00ff00", blue: "#0000ff", custom: this.fillColour }[this.fill];
     this.fillSwatch.style.background = c || "repeating-linear-gradient(45deg,#777 0 3px,#aaa 3px 6px)";
     this.fillSwatch.title = this.fill === "blurred" ? "blurred" : c;
+    this.fillSwatch.style.display = this.fill === "layers" ? "none" : "";
   }
 
   /** The blur slider only means something while the masked area is blurred. */
@@ -3839,9 +4138,13 @@ this.fillIn = el("input", { type: "checkbox", checked: this.fillHoles,
 
   syncFoot() {
     const content = this.layers.some((l) => l.visible !== false && layerDraws(l));
-    this.unsaved.hidden = !this.dirty;
-    this.useBtn.disabled = this.saving || !content;
-    this.useBtn.title = content ? "Save this mask onto the video. All the layers are joined into one mask, and the node uses it from the next " +
+    // the button itself says where things stand: nothing new to save, something to save, or saving
+    const applied = !this.saving && !this.dirty && !!this.host.item.mask;
+    this.useBtn.disabled = this.saving || applied || !content;
+    this.useBtn.textContent = this.saving ? "Applying Changes…" : applied ? "Changes Applied" : "Apply these Changes";
+    this.useBtn.classList.toggle("gve-busy", !!this.saving);
+    this.useBtn.classList.toggle("gve-done", applied);
+    this.useBtn.title = applied ? "Everything here is saved on the video. Change something and this turns back into Apply these Changes." : content ? "Save this mask onto the video. All the layers are joined into one mask, and the node uses it from the next " +
       "run. The trim and crop you set on the other tab are saved too. The editor stays open." : "Nothing to save yet: add a layer, then draw it or run it";
     this.clearBtn.hidden = !this.host.item.mask;
     this.showCost();
@@ -3859,7 +4162,12 @@ this.fillIn = el("input", { type: "checkbox", checked: this.fillHoles,
 
   /** What closing now would lose, for the editor's close guard, or "". A
    *  save under way finishes on its own. */
-  /** Layers or settings changed since Use this mask. */
+  /** The combined mask's own settings, as they are saved and sent. */
+  whole() {
+    return { grow: this.grow, feather: this.feather, strength: this.strength, fill_holes: !!this.fillHoles, invert: !!this.invert, fill: this.fill, fill_colour: this.fillColour };
+  }
+
+  /** Layers or settings changed since Apply these Changes. */
   needsSave() {
     return this.dirty && !this.saving;
   }
@@ -3888,7 +4196,7 @@ this.fillIn = el("input", { type: "checkbox", checked: this.fillHoles,
     const start = +h.start.toFixed(3), end = h.end >= h.dur - 0.05 ? 0 : +h.end.toFixed(3);
     try {
       const r = await postApi("/minimax_h3/mask_compose", { headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ clip: h.item.file, layers: this.layers, start, end, fill: !!this.fillHoles, rotate: h.rotate || 0 }) });
+        body: JSON.stringify({ clip: h.item.file, layers: this.layers, start, end, fill: false, rotate: h.rotate || 0, frame_w: this.look().frameW, whole: this.whole() }) });
       const d = await r.json();
       if (!r.ok || d.ok === false) throw new Error(d.error || `HTTP ${r.status}`);
       const info = d.mask;
@@ -3899,11 +4207,13 @@ this.fillIn = el("input", { type: "checkbox", checked: this.fillHoles,
       Object.assign(it, { mask: info.file, mask_layers: clone(this.layers),
         mask_info: { hit: info.hit, frames: info.frames, how: info.how, sprite: info.sprite },
         mask_range: { start: +start.toFixed(2), end: +(end || h.dur).toFixed(2) },
-        mask_grow: this.grow, mask_feather: this.feather, mask_invert: this.invert, mask_fill_holes: this.fillHoles,
-        mask_fill: this.fill, mask_fill_colour: this.fillColour, mask_rotate: h.rotate || 0 });
+        mask_v: 2, mask_feathers: info.feathers || [], mask_video: info.video || [],
+        mask_whole: this.whole(), mask_grow: 0, mask_feather: 0, mask_invert: false, mask_fill_holes: false, mask_rotate: h.rotate || 0 });
       h.apply(true);
       h.refreshMaskLayer();
-      this.say(`Saved on the video: masked on ${info.hit} of ${info.frames} frames. Keep adjusting, or close the editor.`);
+      this.say(`Saved on the video: latent mask on ${info.hit} of ${info.frames} frames` +
+        ((info.video || []).length ? `, ${info.video.length} fill${info.video.length === 1 ? "" : "s"} on the masked video` : ", nothing on the masked video") +
+        ". Keep adjusting, or close the editor.");
     } catch (err) {
       this.say(`Couldn't save the mask: ${err.message}`, true);
     } finally {
@@ -3920,7 +4230,7 @@ this.fillIn = el("input", { type: "checkbox", checked: this.fillHoles,
     this.dirty = this.layers.length > 0;
     this.renderAll(); this.redraw();
     h.refreshMaskLayer();
-    this.say("Mask cleared from the video. The layers are still here: Use this mask saves them again, and Start over clears them.");
+    this.say("Mask removed from the video. Your layers are still here: Apply these Changes puts the mask back.");
   }
 
   startOver() {
@@ -3928,19 +4238,20 @@ this.fillIn = el("input", { type: "checkbox", checked: this.fillHoles,
     this.layers = [];
     this.layers.push(this.newLayer("auto"));
     this.sel = this.layers[0].id; this.drawing = null;
-    this.grow = 25; this.feather = 10; this.invert = false; this.cropOn = false; this.context = 1.75;
+    this.grow = 0; this.feather = 0; this.invert = false; this.cropOn = false; this.context = 1.75;
     this.keepAudio = true; this.refStrength = 1; this.hide = "off"; this.hideSel.value = "off";
     this.blur = this.blurS.range.value = this.blurS.num.value = 24;
     this.syncHide();
-    for (const [s, v] of [[this.growS, 25], [this.featherS, 10], [this.contextS, 1.75], [this.refS, 1]]) {
+    this.strength = 100;
+    for (const [s, v] of [[this.growS, 0], [this.featherS, 0], [this.strengthS, 100], [this.contextS, 1.75], [this.refS, 1]]) {
       s.input.value = v.toFixed(s.digits);
     }
     this.invertIn.checked = false; this.cropIn.checked = false;
     if (this.audioIn) this.audioIn.checked = true;
     this.dirty = true;
     this.syncCrop(); this.renderAll(); this.redraw();
-    this.fillHoles = true; this.fillIn.checked = true; this.fill = "green"; this.fillSel.value = "green"; this.syncFill();
-    this.say("Started over. Use this mask saves the new mask; closing keeps the one already on the video. Undo brings the layers back.");
+    this.fillHoles = false; this.fillIn.checked = false; this.fill = "layers"; this.fillSel.value = "layers"; this.syncFill();
+    this.say("All layers deleted. The mask already saved on the video is still there until you press Apply these Changes. Undo brings the layers back.");
   }
 
   /* ---- Auto Mask ----------------------------------------------------- */
@@ -4006,8 +4317,8 @@ this.fillIn = el("input", { type: "checkbox", checked: this.fillHoles,
         result_info: { hit: info.hit, frames: info.frames, how: info.how, sprite: info.sprite } });
       this.dirty = true;
       this.say(`${layer.name}: found on ${info.hit} of ${info.frames} frames (${info.how}). ` +
-        (this.host.maskShown ? "Scrub or play to check it, then Use this mask."
-          : "The overlay is off — turn on ◐ show mask at the top to see it, then Use this mask."));
+        (this.host.maskShown ? "Scrub or play to check it, then Apply these Changes."
+          : "The overlay is off — turn on ◐ show mask at the top to see it, then Apply these Changes."));
     } catch (err) {
       if (this.stopping || err.message === "stopped") this.say("Auto Mask stopped. The layer is as it was before.");
       else this.say(`Auto Mask failed: ${err.message}`, true);
@@ -4326,4 +4637,4 @@ export function openVideoEditor(item, hooks = {}, opts = {}) {
   return new TrimModal(panel, item, { noAdd: true, mask: !!opts.mask });
 }
 
-export { viewURL, maskOverlay, TRIM_FPS };
+export { viewURL, maskOverlay, TRIM_FPS, savedExtras, savedStrength };

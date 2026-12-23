@@ -4,7 +4,7 @@
 // Fantastic H3 Prompt Builder media loader, MIT).
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
-import { openVideoEditor, viewURL, maskOverlay } from "./geiru_video_edit.mjs";
+import { openVideoEditor, viewURL, maskOverlay, savedExtras, savedStrength } from "./geiru_video_edit.mjs";
 
 const NODE = "GeiruVideoSplitter";
 const SIDE_NODES = {};
@@ -139,7 +139,7 @@ const CSS = `.gvs{display:flex;flex-direction:column;gap:6px;color:#ddd;font:11p
 .geiru-light .gvs-dd-i.on,.geiru-light .gvs-file .nm:hover{color:#b0346b;}
 .geiru-light .gvs-sep{background:#d9b7c5;}
 .gvs-strip{display:flex;gap:8px;align-items:stretch;}
-.gvs-strip canvas.tl{width:100%;height:128px;display:block;border-radius:4px;background:#1c1c1c;cursor:pointer;touch-action:none;}
+.gvs-strip canvas.tl{width:100%;height:120px;display:block;border-radius:4px;background:#1c1c1c;cursor:pointer;touch-action:none;}
 .gvs-vbox{flex:0 0 auto;display:flex;flex-direction:column;gap:4px;padding:5px;border:1.5px solid #D4537E;border-radius:6px;background:#1b1b1e;}
 .gvs-view{position:relative;width:213px;height:196px;border-radius:4px;overflow:hidden;background:#000;}
 .gvs-tcol{flex:1;min-width:0;display:flex;flex-direction:column;gap:6px;}
@@ -284,8 +284,11 @@ function videoShape(node) {
   return [(+st.width || 0) * (c.w ?? 1), (+st.height || 0) * (c.h ?? 1)];
 }
 /** The size nearest the video's shape at `area` pixels, in steps of 32. */
-function snapSize(shape, area) {
+function snapSize(shape, area, up = false) {
   const a = shape[0] / shape[1], w0 = Math.sqrt(area * a), h0 = w0 / a;
+  // MP mode rounds the width and the height UP to the next step of 32, like Kirei's Video Resolution node on "ceil":
+  // 0.50 MP at 16:9 is 942.8 x 530.3, which becomes 960 x 544. So the size is never under the megapixels asked for.
+  if (up) return [Math.max(32, Math.ceil(w0 / 32 - 1e-6) * 32), Math.max(32, Math.ceil(h0 / 32 - 1e-6) * 32)];
   let best = null;
   for (const w of [Math.floor(w0 / 32) * 32, Math.ceil(w0 / 32) * 32]) for (const h of [Math.floor(h0 / 32) * 32, Math.ceil(h0 / 32) * 32]) {
     if (w < 32 || h < 32) continue;
@@ -301,6 +304,12 @@ function ratioText(w, h) {
   return hit ? `${hit[0]}:${hit[1]}` : a >= 1 ? `${a.toFixed(2)}:1` : `1:${(1 / a).toFixed(2)}`;
 }
 /** The pixels Snap aims for. MP mode: the megapixels typed in the MP box. custom: what Geiru Reference To Video is on now. */
+/** The aspect ratio picked on the size row as [w, h], or null on "custom" (keep the shape it has). */
+function pickedRatio(node) {
+  const m = /^(\d+):(\d+)$/.exec(node.properties?.gvs_ratio || "");
+  return m ? [+m[1], +m[2]] : null;
+}
+const mpMode = (node) => node.properties?.gvs_mode !== "custom" && +node.properties?.gvs_mp > 0;
 function wantArea(node, t) {
   const p = node.properties || {};
   if (p.gvs_mode !== "custom" && +p.gvs_mp > 0) return +p.gvs_mp * 1e6;     // MP is the default mode
@@ -432,17 +441,18 @@ function build(node) {
   const bEdit = btn("✂ Edit", "Open the Edit screen: trim the front and the end, crop, turn, mirror and size the video.");
   const bMask = btn("◐ Mask", "Open the Edit screen on its Mask tab: mark the part of the video MiniMax re-makes (Auto Mask with SAM, shapes, brush, or an uploaded mask video).");
   const bSplit = btn("Split and save", "Cut every clip and save them to output/prepped_video/<split_name>/ as mp4 files with their sound. (Run doesn't need this: it cuts the clip for the current shot by itself.)", "pk");
-  const bExport = btn("Export", "Save the whole kept video as ONE file, not split, trimmed, cropped and sized as it is now. Goes to output/geiru_video_exports/.");
+  const bExport = btn("Export base video", "Save the whole kept video as ONE clean file (no mask), not split, trimmed, cropped and sized as it is now. Goes to output/geiru_video_exports/.");
   const bSessLoad = btn("Load edit", "Bring back an edit you saved earlier: the video, its trim, crop and size, the mask and its layers, and the clip settings.");
   const bSessSave = btn("Save edit", "Save the edit as it is now, under a name, so you can come back to it later (Load edit). Saved in input/geiru_video/sessions/.");
   const bOpen = btn("Open clips folder", "Open the folder Split and save wrote this split's clips to. Greyed out until the clips have been split and saved."); bOpen.disabled = true;
-  const mainBtns = el("div", "gvs-row"); mainBtns.append(bLoad, bEdit, bMask, bSplit, bExport);
-  const sessRow = el("div", "gvs-row"); sessRow.append(bSessLoad, bSessSave, bOpen);
+  const mainBtns = el("div", "gvs-row"); mainBtns.append(bLoad, bEdit, bMask, bSplit, bOpen);
+  const sessRow = el("div", "gvs-row"); sessRow.append(bSessLoad, bSessSave, bExport);
   const bSnap = btn("⤢ Snap to the video's aspect ratio", "", "");
   bSnap.onclick = () => {
     const t = refTarget(node), shape = videoShape(node);
     if (!t || !shape || !t.canSet) return;
-    const [w, h] = snapSize(shape, wantArea(node, t));     // the megapixels picked in the dropdown; custom = what it is on now
+    node.properties = node.properties || {}; node.properties.gvs_ratio = "custom";      // the video's own shape, not a preset
+    const [w, h] = snapSize(shape, wantArea(node, t), mpMode(node));     // the megapixels picked in the dropdown; custom = what it is on now
     t.w.set(w); t.h.set(h);
     say(`Geiru Reference To Video is now ${w}×${h} (${ratioText(shape[0], shape[1])})` + (t.w.wired || t.h.wired ? ", set on the number nodes wired into it." : "."));
     sync(node);
@@ -451,15 +461,15 @@ function build(node) {
   const setPick = () => { };
   const dial = (name) => {
     const i = el("input"); i.type = "text"; i.inputMode = "numeric"; i.style.cssText = "width:46px;height:20px;box-sizing:border-box;text-align:right;background:#1c1c1c;color:#eee;border:1px solid #555;border-radius:3px;padding:0 4px;font:11px sans-serif;";
-    const put = (v) => { const t = refTarget(node), n = t && (name === "width" ? t.w : t.h); if (!n?.set || !Number.isFinite(v)) return; n.set(Math.max(32, Math.min(4096, Math.round(v / 32) * 32))); sync(node); };
+    const put = (v) => { const t = refTarget(node), n = t && (name === "width" ? t.w : t.h); if (!n?.set || !Number.isFinite(v)) return; node.properties = node.properties || {}; node.properties.gvs_ratio = "custom"; n.set(Math.max(32, Math.min(4096, Math.round(v / 32) * 32))); sync(node); };
     i.onchange = () => put(parseFloat(i.value));
     i.addEventListener("keydown", (e) => { e.stopPropagation(); if (e.key === "Enter") i.blur(); if (e.key === "ArrowUp" || e.key === "ArrowDown") { e.preventDefault(); put((parseFloat(i.value) || 0) + (e.key === "ArrowUp" ? 32 : -32)); } });
     const pm = pmPair((d) => put((parseFloat(i.value) || 0) + 32 * d), "32 pixels less", "32 pixels more", i);
     return { i, wrap: wrap(i, pm) };
   };
   const dW = dial("width"), dH = dial("height");
-  const dialLab = el("span", "gvs-gl", "Reference To Video size");
-  const dialRow = el("div", "gvs-row"); dialRow.style.cssText = "align-items:center;gap:6px;flex-wrap:wrap;";
+  const dialLab = el("span", "gvs-gl", "R2V size"); dialLab.title = "Geiru Reference To Video's size";
+  const dialRow = el("div", "gvs-row"); dialRow.style.cssText = "align-items:center;gap:6px;flex-wrap:nowrap;white-space:nowrap;overflow:hidden;";
   // megapixels: changes the size and keeps the shape Geiru Reference To Video has now
   const mpIn = el("input"); mpIn.type = "text"; mpIn.inputMode = "decimal"; mpIn.style.cssText = dW.i.style.cssText; mpIn.style.width = "40px";
   const putMP = (mp) => {
@@ -469,15 +479,16 @@ function build(node) {
     const vs0 = videoShape(node);
     let shape = t.known ? [t.w.value, t.h.value] : vs0; if (!shape) return;
     if (t.known && vs0 && Math.abs(Math.log((shape[0] / shape[1]) / (vs0[0] / vs0[1]))) < 0.05) shape = vs0;
+    shape = pickedRatio(node) || shape;                                // a picked aspect ratio decides the shape
     mp = Math.max(0.05, Math.min(8, +mp.toFixed(2)));
     node.properties = node.properties || {}; node.properties.gvs_mp = mp;        // what was asked for; saved with the workflow
-    const [w, h] = snapSize(shape, mp * 1e6);
+    const [w, h] = snapSize(shape, mp * 1e6, true);
     t.w.set(w); t.h.set(h); sync(node);
   };
   mpIn.onchange = () => { putMP(parseFloat(mpIn.value)); };
   mpIn.addEventListener("keydown", (e) => { e.stopPropagation(); if (e.key === "Enter") mpIn.blur(); if (e.key === "ArrowUp" || e.key === "ArrowDown") { e.preventDefault(); putMP((parseFloat(mpIn.value) || 1) + (e.key === "ArrowUp" ? 0.05 : -0.05)); } });
   const mpWrap = wrap(mpIn, el("span", "gvs-gl", "MP"), pmPair((d) => { putMP((parseFloat(mpIn.value) || 1) + 0.05 * d); }, "0.05 megapixels less", "0.05 megapixels more"));
-  mpWrap.title = "Megapixels (millions of pixels: width × height). Changing it resizes Geiru Reference To Video and keeps its shape, in steps of 32 pixels, so the number you get is the nearest one that fits. H3's standard is about 1.03.";
+  mpWrap.title = "Megapixels (millions of pixels: width × height). Changing it resizes Geiru Reference To Video and keeps its shape. The width and height are each rounded UP to the next step of 32 pixels (like Kirei's Video Resolution node on ceil), so the size you get is a little over the number typed. H3's standard is about 1.03.";
   // two ways to set the size. custom: type the width and height. MP: type the megapixels; the aspect ratio is kept.
   const mpSel = el("select"); mpSel.style.cssText = "height:20px;background:#1c1c1c;color:#eee;border:1px solid #555;border-radius:3px;font:11px sans-serif;";
   for (const [v, label] of [["mp", "MP"], ["custom", "custom"]]) { const o = el("option", null, label); o.value = v; mpSel.append(o); }
@@ -489,10 +500,27 @@ function build(node) {
     sync(node);
   };
   mpSel.addEventListener("pointerdown", (e) => e.stopPropagation());
+  // the aspect ratio: custom keeps whatever shape it has; a preset reshapes Geiru Reference To Video to it
+  const arSel = el("select"); arSel.style.cssText = mpSel.style.cssText;
+  for (const v of ["custom", ...RATIOS.map(([x, y]) => `${x}:${y}`)]) { const o = el("option", null, v); o.value = v; arSel.append(o); }
+  arSel.title = "The aspect ratio (shape) of Geiru Reference To Video's size. custom: it keeps the shape it has, or the one you type. " +
+    "Pick a ratio and the width and height change to it, keeping the megapixels. A shape that isn't the video's own crops the clips (shown on the preview).";
+  arSel.onchange = () => {
+    node.properties = node.properties || {}; node.properties.gvs_ratio = arSel.value;
+    const t = refTarget(node), r = pickedRatio(node);
+    if (r && t?.canSet) {
+      if (mpMode(node)) { putMP(+node.properties.gvs_mp); return; }
+      const [w, h] = snapSize(r, t.known ? t.w.value * t.h.value : H3_AREA);
+      t.w.set(w); t.h.set(h);
+    }
+    sync(node);
+  };
+  arSel.addEventListener("pointerdown", (e) => e.stopPropagation());
+  const arWrap = wrap(el("span", "gvs-gl", "aspect"), arSel); g.arSel = arSel; g.arWrap = arWrap;
   const sizeNote = el("span", "gvs-gl", ""); g.sizeNote = sizeNote;
   const whWrap = wrap(el("span", "gvs-gl", "width"), dW.wrap, el("span", "gvs-gl", "× height"), dH.wrap); g.whWrap = whWrap;
   g.mpIn = mpIn; g.mpWrap = mpWrap; g.mpSel = mpSel;
-  dialRow.append(dialLab, mpSel, whWrap, mpWrap, sizeNote);
+  dialRow.append(dialLab, mpSel, mpWrap, arWrap, whWrap, sizeNote);
   dialRow.title = "Geiru Reference To Video's width and height. Changing them here changes them on that node (or on the number nodes wired into it). The clips are cropped to this shape and resized to this size when the workflow runs.";
   bSnap.classList.add("gvs-snap");
   { const ew = W(node, "edit_state"); if (ew) ew.serializeValue = () => JSON.stringify(sendState(node)); }   // the run gets that node's size as it is at that moment
@@ -503,7 +531,7 @@ function build(node) {
   // --- the clip timeline: a filmstrip, the clip boxes, and a small viewer that rides the playhead
   const tlPn = el("div", "gvs-pn");
   const strip = el("div", "gvs-strip");
-  const cv = el("canvas", "tl"); cv.width = 960; cv.height = 256;
+  const cv = el("canvas", "tl"); cv.width = 960; cv.height = 240;
   // drawn again whenever its width on screen changes, so it never shows stretched after a workflow loads
   if (typeof ResizeObserver !== "undefined") {
     let rq = 0;
@@ -608,6 +636,8 @@ function build(node) {
       upload: (file, sub) => upload(file, sub),
       exportVideo: (kind, tell) => runJob("/export", { state: { ...item, target: sendState(node).target }, kind, size_limit: settings(node).size_limit }, tell,
         (r) => `Saved ${r.file} (${r.width}×${r.height}, ${r.seconds} s).`),
+      exportClips: (_kind, tell) => runJob("/split", { state: { ...item, target: sendState(node).target }, ...settings(node), masked: true }, tell,
+        (r) => `Saved ${r.count} masked clips of ${r.frames} frames to ${r.folder}.`),
       onClose: () => sync(node),
     }, { mask });
   };
@@ -725,11 +755,10 @@ function build(node) {
   let scrub = false;
   cv.addEventListener("pointerdown", (e) => {
     const { p, t, y } = at(e); if (!p || !getState(node).file) return;
-    const row = y >= BOX_Y && y < BOX_Y + BOX_STEP ? 0 : y >= BOX_Y + BOX_STEP && y < BOX_Y + 2 * BOX_STEP ? 1 : -1;
-    if (row >= 0) {                                   // a clip box: play it
+    if (y >= BOX_Y && y < BOX_Y + BOX_STEP + BOX_H) {  // a clip box: play it (the boxes overlap, and the later one is on top)
       for (let i = p.clips.length - 1; i >= 0; i--) {
-        const k = p.clips[i];
-        if (i % 2 === row && t >= k.s && t < k.e) { play(p.t0 + k.s, Math.min(p.t1, p.t0 + k.e), String(i + 1)); return; }
+        const k = p.clips[i], by = BOX_Y + (i % 2) * BOX_STEP;
+        if (y >= by && y < by + BOX_H && t >= k.s && t < k.e) { play(p.t0 + k.s, Math.min(p.t1, p.t0 + k.e), String(i + 1)); return; }
       }
       return;
     }
@@ -768,22 +797,35 @@ function fit(node) {
   });
 }
 
-/** The filmstrip's pictures: a few frames across the kept video, grabbed from a hidden video element. */
-async function makeThumbs(node) {
+/** The filmstrip's pictures: a few frames across the kept video, grabbed from a hidden video element.
+ *  Right after a page refresh the browser can be busy loading every node's media at once, and this video's requests
+ *  can stall or fail. So every step has a time limit, and a strip that didn't finish is tried again (up to 6 times,
+ *  waiting longer each time), carrying on from the pictures it already has. */
+async function makeThumbs(node, attempt = 0) {
   const g = node._gvs, st = getState(node), p = plan(node);
   if (!st.file || !p) { g.thumbs = []; return; }
   const key = [st.file, p.t0, p.t1, st.mirror, st.rotate, JSON.stringify(st.crop || 0)].join("|");
-  if (key === g.thumbKey) return;
-  g.thumbKey = key; g.thumbs = [];
+  if (key === g.thumbKey && !attempt) return;
+  if (!attempt) g.thumbs = [];
+  g.thumbKey = key;
+  const run = g.thumbRun = (g.thumbRun || 0) + 1;                  // a newer call takes over from this one
+  const live = () => g.thumbKey === key && g.thumbRun === run && !g.dead;
+  const within = (ms, start) => new Promise((res, rej) => {
+    const timer = setTimeout(() => rej(new Error("slow")), ms);
+    start(() => { clearTimeout(timer); res(); }, () => { clearTimeout(timer); rej(new Error("video")); });
+  });
   const v = document.createElement("video"); v.muted = true; v.preload = "metadata"; v.crossOrigin = "anonymous"; v.src = viewURL(st.file);
+  let done = false;
   try {
-    await new Promise((res, rej) => { v.addEventListener("loadedmetadata", res, { once: true }); v.addEventListener("error", () => rej(new Error("video")), { once: true }); });
+    await within(20000, (ok, bad) => { v.addEventListener("loadedmetadata", ok, { once: true }); v.addEventListener("error", bad, { once: true }); });
     const cr0 = st.crop || { w: 1, h: 1 }, asp0 = (v.videoWidth * (cr0.w ?? 1)) / Math.max(1, v.videoHeight * (cr0.h ?? 1));
     const N = g.thumbN = Math.max(10, Math.min(THUMBS, Math.round(THUMBS / Math.max(1, asp0 * 0.9)))), span = spanOf(p);   // wide pictures get fewer, wider cells
     for (let i = 0; i < N; i++) {
-      if (g.thumbKey !== key || g.dead) return;
+      if (!live()) return;
+      if (g.thumbs[i]) continue;                                   // kept from an earlier try
       const t = Math.min(p.t1 - 0.05, p.t0 + (i + 0.5) / N * span);
-      await new Promise((res) => { v.addEventListener("seeked", res, { once: true }); v.currentTime = Math.max(0, t); });
+      await within(12000, (ok, bad) => { v.addEventListener("seeked", ok, { once: true }); v.addEventListener("error", bad, { once: true }); v.currentTime = Math.max(0, t); });
+      if (!live()) return;
       const cr = st.crop || { x: 0, y: 0, w: 1, h: 1 }, sw = v.videoWidth * cr.w, sh = v.videoHeight * cr.h;
       const c = document.createElement("canvas"); c.height = 96; c.width = Math.max(24, Math.round(96 * sw / Math.max(1, sh)));
       const x = c.getContext("2d"), k = Math.max(c.width / sw, c.height / sh);
@@ -793,8 +835,12 @@ async function makeThumbs(node) {
       x.restore();
       g.thumbs[i] = c; paint(node);
     }
-  } catch { /* the strip stays plain */ }
+    done = true;
+  } catch { /* stalled or failed: tried again below */ }
   finally { try { v.removeAttribute("src"); v.load(); } catch { } }     // let go of the hidden video the pictures were taken from
+  if (!done && live() && attempt < 6) {
+    setTimeout(() => { if (live()) makeThumbs(node, attempt + 1); }, 1500 * (attempt + 1));
+  }
 }
 
 /** The masked stretch on the kept timeline, in seconds: [from, to], or null with no mask. */
@@ -803,7 +849,7 @@ function maskSpan(node, p) {
   const r = st.mask_range || {}, a = Math.max(0, (+r.start || 0) - p.t0), b = Math.min(p.kept, (r.end ? +r.end : p.t1) - p.t0);
   return b > a ? [a, b] : null;
 }
-const THUMBS = 24, FILM_H = 96, BOX_Y = 108, BOX_H = 36, BOX_STEP = 44;     // the timeline, in canvas pixels (twice the screen's)
+const THUMBS = 24, FILM_H = 96, BOX_Y = 104, BOX_H = 50, BOX_STEP = 26;     // the timeline, in canvas pixels (twice the screen's)
 function paint(node) {
   const g = node._gvs; if (!g) return;
   const cv = g.cv, w = Math.round((cv.clientWidth || 480) * 2);
@@ -829,12 +875,15 @@ function paint(node) {
     c.font = "bold 15px sans-serif"; const tx = "◐ masked", tw = c.measureText(tx).width;
     if (bw > tw + 16) { c.fillStyle = "rgba(0,0,0,.6)"; c.fillRect(x0 + 4, FILM_H - 32, tw + 10, 22); c.fillStyle = "#F4C0D1"; c.fillText(tx, x0 + 9, FILM_H - 16); }
   }
-  // the clips: numbered boxes on two rows under the filmstrip, like the Audio Splitter's
+  // the clips: numbered boxes on two rows under the filmstrip. The rows overlap, each box sitting on the one before
+  // it with a gap cut around it, so the boxes are big without the timeline getting taller.
   const playing = g.playing && g.playing.label !== "all" ? +g.playing.label - 1 : -1;
   p.clips.forEach((k, i) => {
     const y = BOX_Y + (i % 2) * BOX_STEP, x0 = X(k.s) + 2, bw = Math.max(6, X(k.e) - X(k.s) - 4), on = i === playing, cur = i === g.shot - 1;
-    c.fillStyle = on ? "#D4537E" : "rgba(212,83,126,.16)"; c.strokeStyle = cur ? "#fff" : "#D4537E"; c.lineWidth = cur ? 4 : 2.5;
-    c.beginPath(); c.roundRect ? c.roundRect(x0, y, bw, BOX_H, 6) : c.rect(x0, y, bw, BOX_H); c.fill(); c.stroke();
+    c.beginPath(); c.roundRect ? c.roundRect(x0, y, bw, BOX_H, 8) : c.rect(x0, y, bw, BOX_H);
+    c.strokeStyle = "#1c1c1c"; c.lineWidth = 10; c.stroke();              // the gap around it, cut out of the box underneath
+    c.fillStyle = on ? "#D4537E" : "#43222f"; c.strokeStyle = cur ? "#fff" : "#D4537E"; c.lineWidth = cur ? 4 : 2.5;
+    c.fill(); c.stroke();
     c.fillStyle = "#D4537E"; c.fillRect(X(k.s), 0, 2, FILM_H);          // where the clip starts, on the pictures
     c.fillStyle = on ? "#fff" : "#F4C0D1"; c.font = "22px sans-serif";
     const num = String(i + 1), long = `${num}${k.pad > 0.01 ? " · pad" : ""}${cur ? " · shot" : ""}`;
@@ -889,22 +938,31 @@ function sync(node) {
     const mode = node.properties?.gvs_mode === "custom" ? "custom" : "mp", now = T.known ? T.w.value * T.h.value / 1e6 : 0;
     if (document.activeElement !== g.mpSel) g.mpSel.value = mode;
     g.mpSel.disabled = !T.canSet; g.mpSel.style.opacity = T.canSet ? "" : ".5";
-    g.whWrap.style.display = mode === "custom" ? "flex" : "none"; g.mpWrap.style.display = mode === "mp" ? "flex" : "none";
-    g.sizeNote.textContent = "";                    // the width, height and megapixels are on the clip size row
-    if (document.activeElement !== g.mpIn) g.mpIn.value = +node.properties?.gvs_mp > 0 ? (+node.properties.gvs_mp).toFixed(2) : (now ? now.toFixed(2) : "?");
-    g.mpIn.disabled = !T.canSet; g.mpWrap.style.opacity = T.canSet ? "" : ".5"; g.mpWrap.style.pointerEvents = T.canSet ? "" : "none";
+    // both are always shown: the megapixels and the width and height. The one this mode doesn't set is greyed out
+    // and just shows what the size is now.
+    g.whWrap.style.display = "flex"; g.mpWrap.style.display = "flex";
+    g.sizeNote.textContent = "";
+    const mpOn = mode === "mp" && T.canSet;
+    if (document.activeElement !== g.mpIn) g.mpIn.value = mode === "mp" && +node.properties?.gvs_mp > 0 ? (+node.properties.gvs_mp).toFixed(2) : (now ? now.toFixed(2) : "?");
+    g.mpIn.disabled = !mpOn; g.mpWrap.style.opacity = mpOn ? "" : ".45"; g.mpWrap.style.pointerEvents = mpOn ? "" : "none";
+    // the aspect ratio: a picked preset only stays picked while the size still has that shape
+    let ar = pickedRatio(node);
+    if (ar && T.known && Math.abs(Math.log((T.w.value / T.h.value) / (ar[0] / ar[1]))) > 0.09) { node.properties.gvs_ratio = "custom"; ar = null; }
+    if (document.activeElement !== g.arSel) g.arSel.value = ar ? `${ar[0]}:${ar[1]}` : "custom";
+    g.arSel.disabled = !T.canSet; g.arWrap.style.opacity = T.canSet ? "" : ".45";
   }
   if (T) for (const [d, n] of [[g.dW, T.w], [g.dH, T.h]]) {
     if (document.activeElement !== d.i) d.i.value = n.value > 0 ? String(n.value) : "?";
-    d.i.disabled = !n.set; d.wrap.style.opacity = n.set ? "" : ".5"; d.wrap.style.pointerEvents = n.set ? "" : "none";
-    d.i.title = n.set ? (n.wired ? "Set on the number node wired into Geiru Reference To Video." : "") : "This number comes from a node that can't be set from here.";
+    const on = !!n.set && node.properties?.gvs_mode === "custom";      // in MP mode the width and height follow the megapixels
+    d.i.disabled = !on; d.wrap.style.opacity = on ? "" : ".45"; d.wrap.style.pointerEvents = on ? "" : "none";
+    d.i.title = !n.set ? "This number comes from a node that can't be set from here." : !on ? "The size now. Switch to custom to set the width and height yourself." : n.wired ? "Set on the number node wired into Geiru Reference To Video." : "";
   }
   if (!T) {
     g.bSnap.disabled = true; g.bSnap.classList.add("snapoff");
     g.bSnap.textContent = shape ? `aspect ratio ${ratioText(shape[0], shape[1])}` : "⤢ Snap to the video's aspect ratio";
     g.bSnap.title = "Wire this node's av_latent into Geiru Reference To Video's video splitter input. That node's width and height then set the clips' size, and this button can snap them to the video's aspect ratio.";
   } else if (shape) {
-    const want = snapSize(shape, wantArea(node, T)), is = T.size;
+    const want = snapSize(shape, wantArea(node, T), mpMode(node)), is = T.size;
     const same = is && is[0] === want[0] && is[1] === want[1];
     if (is) {                                         // how much of the picture the crop takes off, and where
       const a = shape[0] / shape[1], ta = is[0] / is[1];
@@ -950,7 +1008,7 @@ function sync(node) {
     const want = sprite && !turned ? sprite.file : "";
     if (g.maskLayer && g.maskLayer.file !== want) { try { g.maskLayer.detach(); } catch { } g.maskLayer = null; }
     if (want && !g.maskLayer) {
-      g.maskLayer = maskOverlay(g.vid, g.view, { file: st.mask, ...st.mask_info, ...sprite }, "contain", { append: true });
+      g.maskLayer = maskOverlay(g.vid, g.view, { file: st.mask, ...st.mask_info, ...sprite, src: st.mask }, "contain", { append: true });
       g.maskLayer.file = want;
       const cvs = g.view.querySelector("canvas"); if (cvs) cvs.style.cssText = "position:absolute;inset:0;width:100%;height:100%;pointer-events:none;background:transparent;border-radius:0;cursor:default;";
       g.view.append(g.vtag);
@@ -958,10 +1016,12 @@ function sync(node) {
     // like the Edit screen's expansion view: your mask in red, and how far grow widens it in green.
     // Grow is in pixels of the clip, so it is scaled to the part of the picture the clip keeps.
     const keptW = g.cropRect?.w ?? st.crop?.w ?? 1, growPx = Number.isFinite(+st.mask_grow) ? +st.mask_grow : 25;
-    const lookSig = [growPx, size?.[0], keptW, !!st.mask_invert].join("|");
+    const layered = +st.mask_v >= 2;       // layers carry their own grow and invert, already in the saved mask
+    const lookSig = [growPx, size?.[0], keptW, !!st.mask_invert, layered, st.mask, (st.mask_video || []).map((v) => v.file + v.fill + v.colour).join(), savedStrength(st)].join("|");
     if (g.maskLayer && g.maskLayer.lookSig !== lookSig) {
       g.maskLayer.lookSig = lookSig;
-      g.maskLayer.setLook?.({ invert: !!st.mask_invert, expansion: !st.mask_invert, grow: st.mask_invert ? 0 : growPx, frameW: size ? size[0] / keptW : 0 });
+      g.maskLayer.setLook?.(layered ? { invert: false, expansion: true, grow: 0, frameW: size ? size[0] / keptW : 0, extras: savedExtras(st), strength: savedStrength(st) }
+        : { invert: !!st.mask_invert, expansion: !st.mask_invert, grow: st.mask_invert ? 0 : growPx, frameW: size ? size[0] / keptW : 0 });
     }
     if (!g.playing && g.vid.paused && p) {            // the viewer shows the frame under the playhead (also after a new trim)
       const want = p.t0 + Math.max(0, Math.min(p.kept, g.ph || 0));
@@ -982,7 +1042,7 @@ function sync(node) {
     setC("run", g.shot > n ? `clip ${g.shot}${g.shotHow || ""}: past the last clip!` : `clip ${g.shot} · ${fmtT(cl.s)}–${fmtT(Math.min(cl.e, p.kept))}${g.shotHow || ""}`);
     setC("size", size ? `${size[0]}×${size[1]}${crop.text ? " · " + crop.text : ""}` : "–");
     C.size.title = crop.tip;
-    setC("mask", mk ? `${fmtT(mk[0])}–${fmtT(mk[1])}` : "none");
+    setC("mask", mk ? `${fmtT(mk[0])}–${fmtT(mk[1])}` + (savedStrength(st) < 1 ? ` · strength ${Math.round(savedStrength(st) * 100)}%` : "") : "none");
     C.mask.title = mk ? C.mask.title : "No mask: the whole picture is kept, nothing is re-made.";
     setC("kept", `${p.kept.toFixed(1)} of ${(+st.duration || 0).toFixed(1)} s`);
     setC("last", last.pad > 0.02 ? `${last.pad.toFixed(1)} s held frame` : "full length");
@@ -1040,6 +1100,8 @@ app.registerExtension({
     const onConfigure = nodeType.prototype.onConfigure;
     nodeType.prototype.onConfigure = function () {
       const r = onConfigure?.apply(this, arguments);
+      // the first output was called "video"; a saved workflow still has that name on it
+      const o0 = this.outputs?.[0]; if (o0 && o0.name === "video") { o0.name = "base_video"; if (o0.label === "video") delete o0.label; if (o0.localized_name === "video") o0.localized_name = "base_video"; }
       prep(this);
       if (this._gvs) { this._gvs.syncBypass(); this._gvs.thumbKey = ""; sync(this); this._gvs.checkClips(); }
       return r;

@@ -294,32 +294,111 @@ def load_sound(state, a, b, L):
     return {"waveform": wave[..., :n].contiguous(), "sample_rate": sr}, True
 
 
-def clip_mask_pixels(state, a, L, info=None, limit=True):
+def clip_mask_pixels(state, a, L, info=None, limit=True, file=None):
     """The saved mask for the L frames from `a` seconds, framed like the clip (turned, mirrored, cropped), at the
     size it was saved at: float [L, h, w]. None when the video has no mask."""
-    if not state.get("mask"):
+    file = file or state.get("mask")
+    if not file:
         return None
     delta = (int(state.get("rotate") or 0) - int(state.get("mask_rotate") or 0)) % 360     # turned after it was masked
     crop = framing_crop(state, info, limit)
-    return vmask.load_mask(state["mask"], L, start=a, mirror=bool(state.get("mirror")), crop=crop, rotate=delta)
+    return vmask.load_mask(file, L, start=a, mirror=bool(state.get("mirror")), crop=crop, rotate=delta)
 
 
-def mask_cells(state, pix, size, L):
-    """The area the sampler re-makes, on H3's latent grid: the mask grown, turned inside out when inverted, any-pixel
-    pooled to 16x16 cells and to latent frames, with the feather ramp outside it. Returns
-    (cells [1, 1, T, h/16, w/16] with the ramp, the same without it, pixel frames per latent frame)."""
+def layered(state):
+    """True when the saved mask was made with per-layer settings: grow, invert and fill holes are already in the saved
+    masks, and feather and the fills come with their own masks."""
+    return int(state.get("mask_v") or 0) >= 2
+
+
+def mask_strength(state):
+    """How strongly the masked area is re-made, 0..1 (the combined mask's strength setting; 1 = fully)."""
+    whole = state.get("mask_whole") if isinstance(state.get("mask_whole"), dict) else {}
+    v = whole.get("strength")
+    try:
+        return 1.0 if v is None else min(1.0, max(0.0, float(v) / 100.0))
+    except (TypeError, ValueError):
+        return 1.0
+
+
+def latent_counts(L):
+    """Pixel frames per latent frame for a clip of L frames."""
     FRAME_PER_TOKEN, temporal_shape, _enc = _h3()
+    return [FRAME_PER_TOKEN[k % 5] for k in range(temporal_shape(L)[1])]
+
+
+def pool_cells(pix, size, invert=False):
+    """Pixel mask [L, h, w] -> the 16-pixel cells it touches on every frame: [L, th/16, tw/16]."""
     tw, th = size
+    rows = []
+    for i in range(0, pix.shape[0], CHUNK):
+        m = resize_mask((pix[i:i + CHUNK] > 0.5).float(), tw, th)
+        rows.append(F.adaptive_max_pool2d((1.0 - m if invert else m)[:, None], (th // 16, tw // 16))[:, 0])
+    return torch.cat(rows)
+
+
+def mask_cells(state, pix, size, L, feathers=None):
+    """The area the sampler re-makes, on H3's latent grid: any-pixel pooled to 16x16 cells and to latent frames, with
+    the feather ramp outside it. Returns (cells [1, 1, T, h/16, w/16] with the ramp, the same without it, pixel
+    frames per latent frame).
+    A layered mask is used as saved, and `feathers` [(width px, pixel mask)] are the parts that get a soft edge. An
+    older mask is grown and turned inside out here, from the one grow / invert / feather setting it was saved with."""
+    tw, th = size
+    counts = latent_counts(L)
+    if layered(state):
+        hard = latent_mask(pool_cells(pix, size), counts, th // 16, tw // 16)
+        cells = hard
+        for px, part in feathers or []:
+            ramp = feather_latent(latent_mask(pool_cells(part, size), counts, th // 16, tw // 16), math.ceil(px / 16))
+            cells = torch.maximum(cells, ramp)
+        return cells * mask_strength(state), hard, counts
     grow = float(state.get("mask_grow") if state.get("mask_grow") is not None else 25)
     obj = grow_mask((pix > 0.5).float(), round(grow * pix.shape[-1] / tw))
-    rows = []
-    for i in range(0, L, CHUNK):
-        m = resize_mask(obj[i:i + CHUNK], tw, th)
-        rows.append(F.adaptive_max_pool2d((1.0 - m if state.get("mask_invert") else m)[:, None], (th // 16, tw // 16))[:, 0])
-    counts = [FRAME_PER_TOKEN[k % 5] for k in range(temporal_shape(L)[1])]
-    hard = latent_mask(torch.cat(rows), counts, th // 16, tw // 16)
+    hard = latent_mask(pool_cells(obj, size, bool(state.get("mask_invert"))), counts, th // 16, tw // 16)
     feather = float(state.get("mask_feather") if state.get("mask_feather") is not None else 10)
     return feather_latent(hard, math.ceil(feather / 16)), hard, counts
+
+
+def video_areas(state, load, size, n, counts=None):
+    """The masked_video's fills for n frames: [(area float [n, H, W], fill settings)], bottom first. `load(file)`
+    gives a saved mask's pixels for these frames. With `counts` (a clip) the blocks follow the latent's frames, as
+    the sampler re-makes them; without (a whole-video export) they are worked out frame by frame."""
+    tw, th = size
+    out = []
+    if not layered(state):
+        pix = load(None)
+        if pix is None:
+            return out
+        grow = float(state.get("mask_grow") if state.get("mask_grow") is not None else 25)
+        cells = pool_cells(grow_mask((pix > 0.5).float(), round(grow * pix.shape[-1] / tw)), size, bool(state.get("mask_invert")))
+        groups = [(cells, True, state)]
+    else:
+        groups = []
+        for g in state.get("mask_video") or []:
+            pix = load(g.get("file"))
+            if pix is None or not bool((pix > 0.5).any()):
+                continue
+            st = {"mask_fill": g.get("fill"), "mask_fill_colour": g.get("colour")}
+            groups.append((pool_cells(pix, size) if g.get("blocks") else pix, bool(g.get("blocks")), st))
+    for m, blocks, st in groups:
+        if not blocks:
+            area = torch.cat([resize_mask((m[i:i + CHUNK] > 0.5).float(), tw, th) for i in range(0, n, CHUNK)])
+        elif counts:
+            area = cells_to_frames(latent_mask(m, counts, th // 16, tw // 16), counts, size, n)
+        else:
+            area = torch.cat([F.interpolate(m[i:i + CHUNK][:, None].float(), size=(th, tw), mode="nearest")[:, 0]
+                              for i in range(0, n, CHUNK)])
+        if bool((area > 0.5).any()):
+            out.append((area, st))
+    return out
+
+
+def paint_fills(frames, areas):
+    """The frames with every fill laid on, bottom first. Blurred fills blur the clean picture."""
+    out = frames
+    for area, st in areas:
+        out = fill_frames(out, area, st, frames)
+    return out
 
 
 def cells_to_frames(cells, counts, size, L):
@@ -334,7 +413,7 @@ def cells_to_frames(cells, counts, size, L):
     return out
 
 
-def fill_frames(frames, area, state):
+def fill_frames(frames, area, state, src=None):
     """The clip with the masked area filled: a flat colour, or blurred. `area` is float [L, H, W], 1 = filled."""
     how = str(state.get("mask_fill") or "green")
     out = torch.empty_like(frames)
@@ -350,7 +429,8 @@ def fill_frames(frames, area, state):
         f = frames[i:i + CHUNK].to(dev)
         m = (area[i:i + CHUNK].to(dev) > 0.5).float()[..., None]
         if colour is None:                                    # blurred
-            hidden = gaussian_blur(f.movedim(-1, 1), max(4.0, frames.shape[2] / 40)).movedim(1, -1)
+            clean = f if src is None else src[i:i + CHUNK].to(dev)
+            hidden = gaussian_blur(clean.movedim(-1, 1), max(4.0, frames.shape[2] / 40)).movedim(1, -1)
         else:
             hidden = torch.tensor(colour, device=dev, dtype=torch.float32).expand_as(f)
         out[i:i + CHUNK] = torch.lerp(f, hidden, m).cpu()
@@ -484,7 +564,7 @@ def build_clip(state, clip_seconds, overlap_frames, number_of_clips, shot, limit
     if pix is not None:
         pix = fit_length(pix, L)
     return frames, audio, has_sound, pix, {"L": L, "clips": clips, "a": a, "b": b, "pad": pad, "size": size,
-                                           "t0": t0, "t1": t1, "s": s, "e": e}
+                                           "t0": t0, "t1": t1, "s": s, "e": e, "real": real, "info": info}
 
 
 # ---------------------------------------------------------------- the nodes
@@ -497,7 +577,7 @@ class GeiruVideoSplitter:
                    "shot_number it uses the Geiru Shot Counter in the workflow. Always 24 fps. "
                    "Masking follows Adudeguyman's Fantastic H3 Prompt Builder.")
     RETURN_TYPES = ("VIDEO", "VIDEO", "INT", "LATENT", "MASK")
-    RETURN_NAMES = ("video", "masked_video", "frame_count", "av_latent", "mask")
+    RETURN_NAMES = ("base_video", "masked_video", "frame_count", "av_latent", "mask")
     OUTPUT_TOOLTIPS = (
         "What it is: this shot's clip, clean, with its sound, at 24 fps. The last clip holds its last frame to the full length.\n"
         "Connect to: the Geiru Media Loader's video splitter input, or anything that takes VIDEO.",
@@ -593,16 +673,25 @@ class GeiruVideoSplitter:
         t = time.perf_counter()
         frames, audio, has_sound, pix, c = build_clip(state, clip_seconds, overlap_frames, number_of_clips, shot, limit)
         size = c["size"]
-        cells = hard = counts = None
+        def load(file):                                # a saved mask's pixels for this clip (None = the latent mask)
+            if file is None or file == state.get("mask"):
+                return pix
+            got = clip_mask_pixels(state, c["a"], c["real"], c["info"], limit, file=file)
+            return None if got is None else fit_length(got, L)
+
+        cells = hard = None
+        counts = latent_counts(L)
         if pix is not None:
-            cells, hard, counts = mask_cells(state, pix, size, L)
-            if not bool(hard.any()):
+            feathers = [(float(g.get("px") or 0), load(g.get("file"))) for g in state.get("mask_feathers") or []] if layered(state) else None
+            cells, hard, counts = mask_cells(state, pix, size, L, feathers)
+            if not bool(hard.any()) or not bool(cells.any()):       # nothing masked, or strength 0
                 cells = hard = None
-        if hard is not None:
-            mask = cells_to_frames(cells, counts, size, L)
+        mask = cells_to_frames(cells, counts, size, L) if cells is not None else torch.zeros((L, size[1], size[0]), dtype=torch.float32)
+        if layered(state):
+            masked = paint_fills(frames, video_areas(state, load, size, L, counts))
+        elif hard is not None:
             masked = fill_frames(frames, cells_to_frames(hard, counts, size, L), state)
         else:
-            mask = torch.zeros((L, size[1], size[0]), dtype=torch.float32)
             masked = frames
         av, note = None, ""
         if output_wired(prompt, unique_id, 3):
@@ -696,20 +785,44 @@ def clips_folder(split_name):
     return os.path.join(folder_paths.get_output_directory(), CLIPS_DIR, safe_name(split_name))
 
 
+def masked_clip(state, frames, pix, c, limit):
+    """A clip's frames with the masked areas filled in, exactly as the masked_video output gives them."""
+    L, size = frames.shape[0], c["size"]
+
+    def load(file):
+        if file is None or file == state.get("mask"):
+            return pix
+        got = clip_mask_pixels(state, c["a"], c["real"], c["info"], limit, file=file)
+        return None if got is None else fit_length(got, L)
+
+    if layered(state):
+        return paint_fills(frames, video_areas(state, load, size, L, latent_counts(L)))
+    if pix is None:
+        return frames
+    _cells, hard, counts = mask_cells(state, pix, size, L)
+    return fill_frames(frames, cells_to_frames(hard, counts, size, L), state) if bool(hard.any()) else frames
+
+
 def split_and_save(b, progress):
-    """Every clip as an mp4 with its sound, in output/prepped_video/<split_name>/."""
+    """Every clip as an mp4 with its sound, in output/prepped_video/<split_name>/. With `masked`, the clips have the
+    masked areas filled in (the masked_video output) and go to output/prepped_video/<split_name>_masked/."""
     state = parse_state(b.get("state"))
+    masked = bool(b.get("masked"))
+    if masked and not state.get("mask"):
+        raise ValueError("There is no saved mask yet. Press Apply these Changes first.")
     limit = b.get("size_limit") != "as set in Edit"
     info = media_io.probe(state["file"])
     t0, t1 = kept_range(state, info)
     secs, ov, cnt = float(b.get("clip_seconds") or 10), int(b.get("overlap_frames") or 0), int(b.get("number_of_clips") or 0)
     clips, L = layout(t1 - t0, secs, ov, cnt)
-    d = clips_folder(b.get("split_name") or "clips")
+    d = clips_folder((b.get("split_name") or "clips") + ("_masked" if masked else ""))
     os.makedirs(d, exist_ok=True)
     out = []
     for i in range(1, len(clips) + 1):
         progress(i - 1, len(clips))
-        frames, audio, has_sound, _pix, c = build_clip(state, secs, ov, cnt, i, limit)
+        frames, audio, has_sound, pix, c = build_clip(state, secs, ov, cnt, i, limit)
+        if masked:
+            frames = masked_clip(state, frames, pix, c, limit)
         fn = os.path.join(d, f"clip_{i:03d}.mp4")
         write_video(fn, (frames[k:k + 32] for k in range(0, L, 32)), c["size"], audio if has_sound else None)
         out.append(os.path.basename(fn))
@@ -737,7 +850,8 @@ def _whole(state, limit, progress, paint=None, step=5.0):
 
 
 def export_video(b, progress):
-    """The whole kept video as one file: 'base' = clean (for masking elsewhere), 'preview' = the mask drawn on it."""
+    """The whole kept video as one file: 'base' = clean (for masking elsewhere), 'preview' = the mask drawn on it,
+    'masked' = the masked area filled in, like the masked_video output."""
     state = parse_state(b.get("state"))
     kind = b.get("kind") or "base"
     limit = b.get("size_limit") != "as set in Edit"
@@ -745,19 +859,26 @@ def export_video(b, progress):
     t0, t1 = kept_range(state, info)
     size = out_size(state, info, limit)
     stem = safe_name(os.path.splitext(os.path.basename(str(state["file"]).split(" [")[0]))[0])[:60]
-    path = _unique(os.path.join(folder_paths.get_output_directory(), EXPORT_DIR, f"{stem}_{'mask_preview' if kind == 'preview' else 'base'}.mp4"))
+    path = _unique(os.path.join(folder_paths.get_output_directory(), EXPORT_DIR, f"{stem}_{'mask_preview' if kind == 'preview' else 'masked' if kind == 'masked' else 'base'}.mp4"))
     paint = None
+    if kind == "masked":
+        if not state.get("mask"):
+            raise ValueError("There is no saved mask yet. Press Apply these Changes first.")
+
+        def paint(frames, a, size):
+            n = frames.shape[0]
+            return paint_fills(frames, video_areas(state, lambda file: clip_mask_pixels(state, a, n, info, limit, file=file), size, n))
     if kind == "preview":
         if not state.get("mask"):
-            raise ValueError("There is no saved mask yet. Press Use this mask first.")
+            raise ValueError("There is no saved mask yet. Press Apply these Changes first.")
 
         def paint(frames, a, size):
             n = frames.shape[0]
             pix = clip_mask_pixels(state, a, n, info, limit)
-            grow = float(state.get("mask_grow") if state.get("mask_grow") is not None else 25)
+            grow = 0.0 if layered(state) else float(state.get("mask_grow") if state.get("mask_grow") is not None else 25)
             own = resize_mask((pix > 0.5).float(), size[0], size[1])
             grown = resize_mask(grow_mask((pix > 0.5).float(), round(grow * pix.shape[-1] / size[0])), size[0], size[1])
-            if state.get("mask_invert"):
+            if state.get("mask_invert") and not layered(state):
                 own, grown = 1.0 - own, 1.0 - grown
             ring = (grown - own).clamp(0, 1)[..., None]
             own = own[..., None]
@@ -862,6 +983,17 @@ try:
                 return web.json_response({"ok": False, "error": str(e)})
         return handler
 
+    async def _mask_frame(request):
+        q = request.rel_url.query
+        try:
+            png = await asyncio.to_thread(vmask.mask_frame_png, q.get("file", ""), int(q.get("frame", "0")), int(q.get("w", "640")))
+        except Exception:
+            png = None
+        if png is None:
+            return web.Response(status=204)
+        return web.Response(body=png, content_type="image/png", headers={"Cache-Control": "max-age=600"})
+
+    routes.get(ROUTE + "/mask_frame")(_mask_frame)
     routes.post(ROUTE + "/describe")(_json(lambda b: {"ok": True, "item": describe(str(b.get("file") or ""))}))
     routes.get(ROUTE + "/videos")(_json(lambda b: {"ok": True, "files": list_videos()}))
     routes.post(ROUTE + "/layout")(_json(lambda b: (lambda st: (lambda t: {
@@ -872,14 +1004,14 @@ try:
         kept_range(st)))(parse_state(b.get("state")))))
     routes.post(ROUTE + "/mask_compose")(_json(lambda b: {"ok": True, "mask": vmask.compose_layers(
         str(b.get("clip") or ""), b.get("layers") or [], float(b.get("start") or 0), float(b.get("end") or 0),
-        fill=bool(b.get("fill")), rotate=int(b.get("rotate") or 0))}))
+        fill=bool(b.get("fill")), rotate=int(b.get("rotate") or 0), frame_w=float(b.get("frame_w") or 0), whole=b.get("whole"))}))
     routes.post(ROUTE + "/alpha")(_json(lambda b: {"ok": True, "mask": vmask.alpha_mask(
         str(b.get("clip") or ""), str(b.get("alpha") or ""), float(b.get("start") or 0), float(b.get("end") or 0),
         rotate=int(b.get("rotate") or 0), mirror=bool(b.get("mirror")), crop=b.get("crop"), invert=bool(b.get("invert")),
         threshold=float(b.get("threshold") or 0.5), grow=int(b.get("grow") or 0))}))
-    routes.post(ROUTE + "/split")(_json(lambda b: _start("splitting and saving the clips", lambda p: split_and_save(b, p))))
+    routes.post(ROUTE + "/split")(_json(lambda b: _start("saving the masked clips" if b.get("masked") else "splitting and saving the clips", lambda p: split_and_save(b, p))))
     routes.post(ROUTE + "/export")(_json(lambda b: _start(
-        "saving the mask preview" if b.get("kind") == "preview" else "exporting the video", lambda p: export_video(b, p))))
+        "saving the mask preview" if b.get("kind") == "preview" else "exporting the masked video" if b.get("kind") == "masked" else "exporting the video", lambda p: export_video(b, p))))
     routes.get(ROUTE + "/job")(_json(lambda b: {"ok": True, **{k: _job[k] for k in ("running", "label", "error", "result", "done", "total")}}))
     routes.post(ROUTE + "/clips_saved")(_json(lambda b: {"ok": True, "exists": os.path.isdir(clips_folder(b.get("split_name") or "clips")),
                                                         "folder": clips_folder(b.get("split_name") or "clips")}))

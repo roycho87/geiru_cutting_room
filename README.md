@@ -233,17 +233,19 @@ The trim, crop and mask editor is from **[Adudeguyman](https://github.com/Adudeg
 ## How it works
 1. Press **Load file** (or click the file row, or drop a video on it).
 2. Set the clip length and overlap, the same way as on the Audio Splitter. The timeline shows every clip. Drag on the pictures to scrub, click a numbered box to play that clip.
-3. Press **✂ Edit** to trim, crop, rotate or mirror, and **◐ Mask** to mark what MiniMax should re-make.
+3. Press **✂ Edit** to trim, crop, rotate or mirror, and **◐ Mask** to mark what MiniMax should re-make. While you drag either end of the kept part, the picture shows its first and last frame side by side.
 4. Wire `av_latent` into Geiru Reference To Video's `video splitter` input and press **Run**. The node finds the shot number from the **Geiru Shot Counter**, or you can wire a number into `shot_number`.
 
-**Split and save** writes every clip to `output/prepped_video/<split name>/`. **Export** saves the whole kept video as one file. **Save edit** and **Load edit** keep an edit under a name.
+**Split and save** writes every clip to `output/prepped_video/<split name>/`, and **Open clips folder** opens that folder. **Export base video** saves the whole kept video as one clean file. **Save edit** and **Load edit** keep an edit under a name.
 
 ## Size
 Geiru Reference To Video's width and height set the size of the clips. When the workflow runs, the video is cropped to that shape and resized to that size. Nothing is stretched.
 
 - The preview shows what will be cropped: the kept part has a dashed outline and the rest is darkened.
 - **Snap to the video's aspect ratio** (under the preview) sets Geiru Reference To Video to the size nearest your video's shape, keeping its megapixels.
-- The size row has two modes. **MP**: set the megapixels, and the width and height follow. **custom**: set the width and height yourself.
+- The size row has two modes. **MP**: set the megapixels, and the width and height follow. **custom**: set the width and height yourself. Both are always shown; the one you're not setting is greyed out and shows the size now.
+- In MP mode the width and height are each rounded up to the next step of 32, so 0.50 MP at 16:9 gives 960×544.
+- **aspect** picks the shape: **custom** (the default) keeps the shape it has, or pick a ratio like 16:9 or 9:16 and the size changes to it, keeping the megapixels.
 - If the width and height are wired from plain number nodes, the button and the boxes change those nodes. If they come from a node that can't be set (a math node), the button shows the aspect ratio and the size to type in by hand.
 
 Without Geiru Reference To Video, the node sizes the clips itself (inside H3's standard picture area by default).
@@ -258,9 +260,12 @@ The mask is built from layers, newest on top. **Add** puts a layer's area into t
 - **Ellipse, rectangle and polygon** shapes, with keyframes.
 - **Brush** to paint or erase.
 - **Upload alpha mask:** a black-and-white mask video made in another program. Press **Export base video** first and draw your mask on that file, so it lines up.
-- **grow** widens the mask, **feather** softens its edge, **fill holes** closes gaps inside it, **invert** flips it.
-- **mask fill** is the colour that covers the masked area in the `masked_video` output.
-- **Use this mask** saves it onto the video. The main node then shows the mask on the preview (red, with the grown part in green) and on the timeline.
+- **Layer settings:** each layer has its own **grow** (widens it), **feather** (softens its edge), **fill holes**, **invert** and **mask fill** (the colour that covers it in `masked_video`). **goes to** picks where the layer counts: **both**, **latent mask only** (re-made by MiniMax, `masked_video` stays clean there) or **masked video only** (covered in `masked_video`, kept by MiniMax).
+- **Mask settings** apply on top of the layers, to the whole mask: grow, feather, fill holes, invert, one mask fill for every layer, and **strength** (100% = fully re-made, lower keeps part of the original). All start at no effect, strength at 100%.
+- The preview draws each layer with its own settings. While playing it can be a frame or two off on long videos; when you stop, it shows the exact frame.
+- **Apply these Changes** saves the mask onto the video. The button says **Changes Applied** when everything is saved. The main node then shows the mask on the preview and the timeline.
+- **Export masked video** saves the kept video with the fills, as one file. **Export masked clips** cuts every clip like Split and save, with the fills, into `output/prepped_video/<split name>_masked/`.
+- **Remove mask from video** takes the saved mask off (your layers stay, and Apply puts it back). **Delete all layers** clears the layers (the saved mask stays until you Apply).
 
 Undo and Redo are buttons. The editor doesn't use Ctrl+Z, because that belongs to ComfyUI.
 
@@ -276,8 +281,8 @@ Undo and Redo are buttons. The editor doesn't use Ctrl+Z, because that belongs t
 
 | Output | What it is | Connect to |
 |---|---|---|
-| video | This shot's clip, clean, with its sound, at 24 fps | Geiru Media Loader's `video splitter` input, or anything that takes VIDEO |
-| masked_video | The same clip with the masked area filled with the mask fill colour | Geiru Media Loader's `video splitter` input, when the reference shouldn't show what is being replaced |
+| base_video | This shot's clip with every change except the mask (trim, crop, size), with its sound, at 24 fps. Called `video` before 1.5.0; old workflows keep their wires | Geiru Media Loader's `video splitter` input, or anything that takes VIDEO |
+| masked_video | The same clip with the masked areas filled, each in its layer's mask fill | Geiru Media Loader's `video splitter` input, when the reference shouldn't show what is being replaced |
 | frame_count | The clip's length in frames | The length input of your video latent node |
 | av_latent | The clip as an H3 audio-video latent. The masked area is re-made, the rest is kept | Geiru Reference To Video's `video splitter` input |
 | mask | The area the sampler re-makes | Anything that takes MASK |
