@@ -12,36 +12,44 @@ const COUNTER = "H3ClownShotCounter";
 const ROUTE = "/geiru_video";
 const FPS = 24;
 const TITLE_PINK = "#c2407a";
-const CHARCOAL = "#2e2e33";        // the video side: Geiru Video Splitter and Geiru Video Repair
+const CHARCOAL = "#2e2e33";        // the video side: Geiru Video Repair (and the Video Splitter before it went purple)
+const PURPLE = "#140828";          // the Video Splitter: dark purple body
 const BLACK = "#000000";           // the audio side, like the Audio Splitter
 const LIGHT_BODY = "#6e2347";      // ComfyUI light theme: the Geiru Context Suite's body colour
 const MIN_W = 500;
 const HIDDEN = ["edit_state", "video_vae", "audio_vae", "clip_seconds", "overlap_frames", "number_of_clips", "split_name", "size_limit", "bypass"];
 const VIDEO_RE = /\.(mp4|mov|mkv|webm|m4v|avi)$/i;
 
-const CSS = `.gvs{display:flex;flex-direction:column;gap:6px;color:#ddd;font:11px/1.3 sans-serif;width:100%;box-sizing:border-box;padding:0 0 4px;}
+const CSS = `.gvs{display:flex;flex-direction:column;gap:6px;color:#ece4ff;font:11px/1.3 sans-serif;width:100%;box-sizing:border-box;padding:0 0 4px;}
 .gvs *{box-sizing:border-box;}
-.gvs-credit{color:#8a8a8a;font-size:10px;}
-.gvs-pn{background:#232323;border-radius:6px;padding:7px;}
-.gvs-file{display:flex;align-items:center;gap:6px;background:#1c1c1c;border-radius:4px;height:24px;padding:0 6px;min-width:0;border:1px solid transparent;flex:1;}
+.gvs-credit{color:#b39ae6;font-size:10px;}
+.gvs-pn{background:#1c0d36;border:1px solid #a274ff;border-radius:8px;padding:7px;}
+.gvs-file{display:flex;align-items:center;gap:6px;background:#0a0416;border-radius:5px;height:24px;padding:0 6px;min-width:0;border:1px solid #7347d6;flex:1;}
 .gvs-file.drag{border-color:#D4537E;}
-.gvs-sess{background:#1d1d1d;border:1px solid #D4537E;border-radius:6px;padding:6px;margin:4px 0 6px;flex-direction:column;gap:5px;flex-shrink:0;}
-.gvs-sess input{flex:1;min-width:0;height:22px;background:#111;color:#eee;border:1px solid #444;border-radius:4px;padding:0 6px;font:11px sans-serif;}
+.gvs-sess{background:#1c0d36;border:1px solid #D4537E;border-radius:6px;padding:6px;margin:4px 0 6px;flex-direction:column;gap:5px;flex-shrink:0;}
+.gvs-sess input{flex:1;min-width:0;height:22px;background:#0a0416;color:#ece4ff;border:1px solid #7347d6;border-radius:4px;padding:0 6px;font:11px sans-serif;}
 .gvs-sess .ls{max-height:170px;overflow-y:auto;}
-.gvs-sess .it{display:flex;gap:8px;align-items:baseline;padding:3px 6px;border-radius:3px;cursor:pointer;color:#ddd;}
+.gvs-sess .it{display:flex;gap:8px;align-items:baseline;padding:3px 6px;border-radius:3px;cursor:pointer;color:#ece4ff;}
 .gvs-sess .it:hover{background:#72243E;}
 .gvs-sess .it .n{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
-.gvs-sess .it .d{color:#888;font-size:10px;white-space:nowrap;}
+.gvs-sess .it .d{color:#b39ae6;font-size:10px;white-space:nowrap;}
 .gvs-sess .it .au{color:#FAC775;font-size:9px;}
-.gvs-sess .hint{color:#888;font-size:10px;}
-.gvs-dim{color:#777;}
+.gvs-sess .hint{color:#b39ae6;font-size:10px;}
+.gvs-dim{color:#b39ae6;}
 .gvs-b.pk.stop{background:#A32D2D;border-color:#E24B4A;color:#fff;}
-.gvs-pm{display:inline-block;width:18px;height:16px;line-height:15px;text-align:center;margin-left:2px;background:#333;border:1px solid #666;border-radius:3px;color:#eee;font:bold 12px sans-serif;cursor:pointer;user-select:none;vertical-align:middle;}
+.gvs-pm{display:inline-block;width:18px;height:14px;line-height:12px;text-align:center;margin-left:2px;background:#2a1650;border:1px solid #7347d6;border-radius:7px;color:#ece4ff;font:bold 11px/12px sans-serif;cursor:pointer;user-select:none;vertical-align:middle;}
 .gvs-pm:hover{background:#72243E;border-color:#D4537E;}
 .gvs-file .nm{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
-.gvs-file .dim{color:#999;}
-.gvs-ic{cursor:pointer;color:#999;padding:0 2px;}
+.gvs-file .dim{color:#b39ae6;}
+.gvs-ic{cursor:pointer;color:#b39ae6;padding:0 2px;}
 .gvs-ic:hover{color:#fff;}
+.gvs-lkbox{display:inline-flex;align-items:center;height:20px;box-sizing:border-box;border:1px solid #7347d6;border-radius:4px;background:#0a0416;}
+.gvs-lkbox select,.gvs-lkbox input{border:none !important;background:transparent !important;height:18px !important;outline:none;}
+.gvs-lkbox select option{background:#1c0d36;color:#ece4ff;}
+.gvs-lkbox.on{border-color:#D4537E;}
+.gvs-lock{display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;width:20px;height:18px;color:#b39ae6;cursor:pointer;}
+.gvs-lock:hover{color:#fff;}
+.gvs-lock.on{color:#ED93B1;}
 .gvs-row{display:flex;gap:5px;align-items:center;min-width:0;}
 .gvs > *, .gvs-col > *, .gvs-pn > *{flex-shrink:0;}
 .gvs-b.masked{background:#7a2748;border-color:#D4537E;color:#fff;}
@@ -49,39 +57,39 @@ const CSS = `.gvs{display:flex;flex-direction:column;gap:6px;color:#ddd;font:11p
 .gvs-b.snapoff{opacity:.55;cursor:default;}
 .gvs-b.gvs-snap{white-space:pre-line !important;flex:0 0 auto;width:100%;height:auto;min-height:24px;white-space:normal;line-height:1.25;padding:3px 6px;box-sizing:border-box;}
 .gvs-vtag{position:absolute;left:3px;bottom:3px;padding:1px 5px;border-radius:3px;background:#D4537E;color:#fff;font:10px sans-serif;pointer-events:none;}
-.gvs-b{cursor:pointer;border:1px solid #4a4a4a;background:#353535;color:#ddd;border-radius:4px;height:24px;padding:0 6px;font:11px sans-serif;flex:1;white-space:nowrap;}
-.gvs-b:hover{background:#404040;}
+.gvs-b{cursor:pointer;border:1px solid #7347d6;background:#2a1650;color:#ece4ff;border-radius:4px;height:24px;padding:0 6px;font:11px sans-serif;flex:1;white-space:nowrap;}
+.gvs-b:hover{background:#3d2175;border-color:#b794ff;}
 .gvs-b:disabled{opacity:.45;cursor:default;}
 .gvs-b.pk{background:#72243E;border-color:#993556;color:#fff;}
-.gvs-b.pk:hover{background:#8a2c4b;}
+.gvs-b.pk:hover{background:#8a2c4b;border-color:#D4537E;}
 .gvs-b.rec{border-color:#a33;color:#F09595;flex:0 0 auto;}
 .gvs-b.rec.on{background:#791F1F;color:#fff;}
 .gvs-b.sm{flex:0 0 auto;}
 .gvs-b.t{height:20px;flex:0 0 auto;font-size:10px;padding:0 5px;}
-.gvs-w{display:flex;justify-content:space-between;align-items:center;background:#1c1c1c;border-radius:10px;height:20px;padding:0 4px 0 10px;min-width:0;}
-.gvs-w>span{color:#999;white-space:nowrap;}
-.gvs-w input,.gvs-w select{background:transparent;color:#ddd;border:none;text-align:right;font:11px sans-serif;width:90px;height:18px;outline:none;min-width:0;}
+.gvs-w{display:flex;justify-content:space-between;align-items:center;background:#0a0416;border:1px solid #7347d6;border-radius:10px;height:20px;padding:0 4px 0 10px;min-width:0;}
+.gvs-w>span{color:#b39ae6;white-space:nowrap;}
+.gvs-w input,.gvs-w select{background:transparent;color:#ece4ff;border:none;text-align:right;font:11px sans-serif;width:90px;height:18px;outline:none;min-width:0;}
 .gvs-w select{text-align-last:right;}
-.gvs-w select option{background:#222;color:#ddd;}
-.gvs-w input:focus{background:#262626;border-radius:4px;}
+.gvs-w select option{background:#1c0d36;color:#ece4ff;}
+.gvs-w input:focus{background:#2c1754;border-radius:4px;}
 .gvs-grid{display:grid;grid-template-columns:1fr 1fr;gap:4px 6px;}
 .gvs-col{display:flex;flex-direction:column;gap:4px;}
-.gvs-gl{color:#777;font-size:10px;}
-.gvs-sepbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;background:#232323;border:1px solid #3a3a3a;border-radius:5px;padding:4px 8px;margin:3px 0;font:12px sans-serif;color:#ddd;}
-.gvs-sepbar select{background:#2a2a2a;color:#ddd;border:1px solid #555;border-radius:3px;}
+.gvs-gl{color:#b39ae6;font-size:10px;}
+.gvs-sepbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;background:#1c0d36;border:1px solid #7347d6;border-radius:5px;padding:4px 8px;margin:3px 0;font:12px sans-serif;color:#ece4ff;}
+.gvs-sepbar select{background:#2a1650;color:#ece4ff;border:1px solid #7347d6;border-radius:3px;}
 .gvs-sepbar label{white-space:nowrap;cursor:pointer;}
-.gvs-bar{flex:1;height:5px;background:#1a1a1a;border-radius:3px;overflow:hidden;}
+.gvs-bar{flex:1;height:5px;background:#2c1754;border-radius:3px;overflow:hidden;}
 .gvs-bar div{height:5px;width:0;background:#D4537E;}
 .gvs-bar.busy div{width:35%;animation:gvsbusy 1.2s ease-in-out infinite;}
 @keyframes gvsbusy{0%{margin-left:-35%}100%{margin-left:100%}}
 .gvs-mini{position:absolute;top:0;left:0;width:64px;height:36px;transform:translateX(-50%);border:1.5px solid #D4537E;border-radius:4px;overflow:hidden;background:#000;}
 .gvs-mini canvas{width:100%;height:100%;display:block;}
 .gvs-mini .x{position:absolute;right:1px;top:1px;width:13px;height:13px;border-radius:2px;background:rgba(0,0,0,.65);color:#fff;font-size:10px;line-height:13px;text-align:center;cursor:pointer;}
-.gvs-msg{color:#999;min-height:13px;}
-.gvs-out{color:#bbb;}
-.gvs-pick{flex:0 0 104px;width:104px;background:#1c1c1c;color:#bbb;border:1px solid #3a3a3a;border-radius:4px;height:24px;font:11px sans-serif;outline:none;}
-.gvs-pick option{background:#222;color:#ddd;}
-.gvs-by{display:flex;align-items:center;gap:6px;color:#ccc;cursor:pointer;user-select:none;}
+.gvs-msg{color:#b39ae6;min-height:13px;}
+.gvs-out{color:#ece4ff;}
+.gvs-pick{flex:0 0 104px;width:104px;background:#0a0416;color:#ece4ff;border:1px solid #7347d6;border-radius:4px;height:24px;font:11px sans-serif;outline:none;}
+.gvs-pick option{background:#1c0d36;color:#ece4ff;}
+.gvs-by{display:flex;align-items:center;gap:6px;color:#ece4ff;cursor:pointer;user-select:none;}
 .gvs-by input{accent-color:#D4537E;margin:0;}
 .gvs-body{display:flex;flex-direction:column;gap:6px;}
 .gvs-body > *{flex-shrink:0;}
@@ -96,25 +104,25 @@ const CSS = `.gvs{display:flex;flex-direction:column;gap:6px;color:#ddd;font:11p
 .gvs-dd.trk{position:static;width:100%;flex:none;display:block;}
 .gvs-dd.trk .gvs-dd-pop{position:static;width:auto;max-width:none;margin-top:4px;box-shadow:none;}
 .gvs-file .nm:hover{color:#ED93B1;}
-.gvs-dd-b{width:100%;height:24px;background:#1c1c1c;color:#bbb;border:1px solid #3a3a3a;border-radius:4px;font:11px sans-serif;text-align:left;padding:0 6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer;}
-.gvs-dd-pop{position:absolute;right:0;top:26px;z-index:20;width:300px;max-width:300px;background:#1d1d1d;border:1px solid #D4537E;border-radius:6px;padding:5px;flex-direction:column;gap:4px;box-shadow:0 6px 18px #000a;}
+.gvs-dd-b{width:100%;height:24px;background:#0a0416;color:#ece4ff;border:1px solid #7347d6;border-radius:4px;font:11px sans-serif;text-align:left;padding:0 6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer;}
+.gvs-dd-pop{position:absolute;right:0;top:26px;z-index:20;width:300px;max-width:300px;background:#1c0d36;border:1px solid #D4537E;border-radius:6px;padding:5px;flex-direction:column;gap:4px;box-shadow:0 6px 18px #000a;}
 .gvs-dd.full .gvs-dd-pop{left:0;right:auto;width:100%;}
-.gvs-dd-pop input{background:#111;color:#ddd;border:1px solid #555;border-radius:4px;height:24px;font:12px sans-serif;padding:0 6px;outline:none;}
+.gvs-dd-pop input{background:#0a0416;color:#ece4ff;border:1px solid #7347d6;border-radius:4px;height:24px;font:12px sans-serif;padding:0 6px;outline:none;}
 .gvs-dd-list{max-height:220px;overflow-y:auto;}
-.gvs-dd-i{display:flex;align-items:center;gap:6px;padding:3px 6px;border-radius:3px;cursor:pointer;color:#ddd;}
+.gvs-dd-i{display:flex;align-items:center;gap:6px;padding:3px 6px;border-radius:3px;cursor:pointer;color:#ece4ff;}
 .gvs-dd-i .n{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
-.gvs-dd-i .d{flex:0 0 auto;color:#888;font-size:10px;font-variant-numeric:tabular-nums;}
+.gvs-dd-i .d{flex:0 0 auto;color:#b39ae6;font-size:10px;font-variant-numeric:tabular-nums;}
 .gvs-dd-i .l{flex:0 0 auto;height:16px;line-height:16px;padding:0 6px;border-radius:3px;background:#72243E;color:#fff;font-size:10px;}
 .gvs-dd-i .l:hover{background:#993556;}
-.gvs-dd-i .p{flex:0 0 18px;height:16px;line-height:16px;text-align:center;border-radius:3px;background:#2c2c2c;color:#bbb;font-size:9px;}
-.gvs-dd-i .p:hover{background:#5DCAA5;color:#04342C;}
+.gvs-dd-i .p{flex:0 0 18px;height:16px;line-height:16px;text-align:center;border-radius:3px;background:#2a1650;color:#ece4ff;font-size:9px;}
+.gvs-dd-i .p:hover{background:#b794ff;color:#000;}
 .gvs-dd-i:hover{background:#72243E;}
 .gvs-dd-i.on{color:#ED93B1;}
-.gvs-dd-more{color:#888;font-size:10px;padding:0 4px;}
-.gvs-sep{width:1px;height:18px;background:#444;margin:0 1px;}
-.gvs-b.t.on,.gvs-b.tg.on{border-color:#5DCAA5;color:#9FE1CB;}
+.gvs-dd-more{color:#b39ae6;font-size:10px;padding:0 4px;}
+.gvs-sep{width:1px;height:18px;background:#7347d6;margin:0 1px;}
+.gvs-b.t.on,.gvs-b.tg.on{border-color:#b794ff;color:#dcc9ff;}
 .gvs-b.sp{display:inline-flex;align-items:center;gap:3px;}
-.gvs-tb .gvs-b.sp input{width:46px;height:16px;background:#1a1a1a;border:1px solid #555;text-align:right;}
+.gvs-tb .gvs-b.sp input{width:46px;height:16px;background:#0a0416;border:1px solid #7347d6;text-align:right;}
 .geiru-light .gvs{color:#2a2427;}
 .geiru-light .gvs-credit,.geiru-light .gvs-gl,.geiru-light .gvs-dim,.geiru-light .gvs-msg{color:#6f666a;}
 .geiru-light .gvs-pn,.geiru-light .gvs-sepbar,.geiru-light .gvs-side{background:#fbf7f9;border-color:#d9b7c5;color:#2a2427;}
@@ -139,21 +147,21 @@ const CSS = `.gvs{display:flex;flex-direction:column;gap:6px;color:#ddd;font:11p
 .geiru-light .gvs-dd-i.on,.geiru-light .gvs-file .nm:hover{color:#b0346b;}
 .geiru-light .gvs-sep{background:#d9b7c5;}
 .gvs-strip{display:flex;gap:8px;align-items:stretch;}
-.gvs-strip canvas.tl{width:100%;height:120px;display:block;border-radius:4px;background:#1c1c1c;cursor:pointer;touch-action:none;}
-.gvs-vbox{flex:0 0 auto;display:flex;flex-direction:column;gap:4px;padding:5px;border:1.5px solid #D4537E;border-radius:6px;background:#1b1b1e;}
+.gvs-strip canvas.tl{width:100%;height:120px;display:block;border-radius:4px;background:#0a0416;cursor:pointer;touch-action:none;}
+.gvs-vbox{flex:0 0 auto;display:flex;flex-direction:column;gap:4px;padding:5px;border:1.5px solid #D4537E;border-radius:6px;background:#1c0d36;}
 .gvs-view{position:relative;width:213px;height:196px;border-radius:4px;overflow:hidden;background:#000;}
 .gvs-tcol{flex:1;min-width:0;display:flex;flex-direction:column;gap:6px;}
-.gvs-info{display:grid;grid-template-columns:auto 1fr auto 1fr;gap:2px 8px;font:11px sans-serif;color:#ddd;align-content:start;}
-.gvs-info .k{color:#888;white-space:nowrap;}
+.gvs-info{display:grid;grid-template-columns:auto 1fr auto 1fr;gap:2px 8px;font:11px sans-serif;color:#ece4ff;align-content:start;}
+.gvs-info .k{color:#b39ae6;white-space:nowrap;}
 .gvs-info .v{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;}
 .gvs-info .v.pk{color:#F4C0D1;}
 .gvs-view video{width:100%;height:100%;object-fit:contain;display:block;}
-.gvs-list{max-height:200px;overflow-y:auto;background:#1d1d1d;border:1px solid #D4537E;border-radius:6px;padding:5px;flex-direction:column;gap:2px;}
-.gvs-list .it{display:flex;gap:8px;padding:3px 6px;border-radius:3px;cursor:pointer;color:#ddd;}
+.gvs-list{max-height:200px;overflow-y:auto;background:#1c0d36;border:1px solid #D4537E;border-radius:6px;padding:5px;flex-direction:column;gap:2px;}
+.gvs-list .it{display:flex;gap:8px;padding:3px 6px;border-radius:3px;cursor:pointer;color:#ece4ff;}
 .gvs-list .it:hover{background:#72243E;}
 .gvs-list .it .n{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
-.gvs-list .it .d{color:#888;font-size:10px;white-space:nowrap;}
-.gvs-list input{background:#111;color:#ddd;border:1px solid #555;border-radius:4px;height:22px;font:11px sans-serif;padding:0 6px;outline:none;flex:1;min-width:0;}
+.gvs-list .it .d{color:#b39ae6;font-size:10px;white-space:nowrap;}
+.gvs-list input{background:#0a0416;color:#ece4ff;border:1px solid #7347d6;border-radius:4px;height:22px;font:11px sans-serif;padding:0 6px;outline:none;flex:1;min-width:0;}
 .geiru-light .gvs{color:#2a2427;}
 .geiru-light .gvs-credit,.geiru-light .gvs-gl,.geiru-light .gvs-dim,.geiru-light .gvs-msg{color:#6f666a;}
 .geiru-light .gvs-pn{background:#fbf7f9;color:#2a2427;}
@@ -166,6 +174,11 @@ const CSS = `.gvs{display:flex;flex-direction:column;gap:6px;color:#ddd;font:11p
 .geiru-light .gvs-b,.geiru-light .gvs-pm{background:#fff;border-color:#d9b7c5;color:#2a2427;}
 .geiru-light .gvs-b.pk{background:#c2407a;border-color:#a8336a;color:#fff;}
 .geiru-light .gvs-list{background:#fff;}.geiru-light .gvs-list .it{color:#2a2427;}
+.gvs input[type=checkbox]{appearance:none;-webkit-appearance:none;flex:0 0 auto;width:14px;height:14px;margin:0;vertical-align:middle;border:1px solid #7347d6;border-radius:4px;background:#0a0416 center/12px no-repeat;cursor:pointer;}
+.gvs input[type=checkbox]:hover{border-color:#b794ff;}
+.gvs input[type=checkbox]:checked{background-color:#D4537E;border-color:#D4537E;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 6.2l2.4 2.4 4.6-5'/%3E%3C/svg%3E");}
+.geiru-light .gvs-w span:not(.gvs-pm),.geiru-light .gvs-info .k{color:#6f666a;}
+.geiru-light .gvs input[type=checkbox]:not(:checked){background-color:#fff;border-color:#d9b7c5;}
 `;
 
 let cssOnce = false;
@@ -193,7 +206,7 @@ function lightTheme() {
 }
 function theme(node, dark) {
   const want = lightTheme() ? LIGHT_BODY : dark;
-  if ([CHARCOAL, BLACK, LIGHT_BODY].includes(String(node.bgcolor || "").toLowerCase()) && node.bgcolor !== want) {
+  if ([CHARCOAL, BLACK, PURPLE, LIGHT_BODY].includes(String(node.bgcolor || "").toLowerCase()) && node.bgcolor !== want) {
     node.bgcolor = want; node.setDirtyCanvas?.(true, true);
   }
 }
@@ -248,7 +261,7 @@ async function counterShot() {
 
 // ------------------------------------------------------------------ state
 // ---- Geiru Reference To Video: it decides the clips' size when the av_latent goes into it -------------------------
-const REF2V = "GeiruReferenceToVideo", H3_AREA = 768 * 1344;
+const REF2V = "GeiruReferenceToVideo";
 const typeOf = (n) => n?.comfyClass ?? n?.type ?? null;
 function ref2vOf(node) {
   const g = node.graph || app.graph, out = node.outputs?.find((o) => o.name === "av_latent");
@@ -283,37 +296,68 @@ function videoShape(node) {
   const c = st.crop || {};
   return [(+st.width || 0) * (c.w ?? 1), (+st.height || 0) * (c.h ?? 1)];
 }
-/** The size nearest the video's shape at `area` pixels, in steps of 32. */
-function snapSize(shape, area, up = false) {
-  const a = shape[0] / shape[1], w0 = Math.sqrt(area * a), h0 = w0 / a;
-  // MP mode rounds the width and the height UP to the next step of 32, like Kirei's Video Resolution node on "ceil":
-  // 0.50 MP at 16:9 is 942.8 x 530.3, which becomes 960 x 544. So the size is never under the megapixels asked for.
-  if (up) return [Math.max(32, Math.ceil(w0 / 32 - 1e-6) * 32), Math.max(32, Math.ceil(h0 / 32 - 1e-6) * 32)];
-  let best = null;
-  for (const w of [Math.floor(w0 / 32) * 32, Math.ceil(w0 / 32) * 32]) for (const h of [Math.floor(h0 / 32) * 32, Math.ceil(h0 / 32) * 32]) {
-    if (w < 32 || h < 32) continue;
-    const over = w * h > area * 1.005 ? 10 : 0;       // never more pixels than it is on now, when a size at or under it exists
-    const err = over + Math.abs(Math.log((w / h) / a)) * 4 + Math.abs(Math.log((w * h) / area));
-    if (!best || err < best.err) best = { w, h, err };
-  }
-  return best ? [best.w, best.h] : [snap32(w0), snap32(h0)];
+// The aspect ratios, their order and the rounding are hyukudan's Kirei ComfyUI Video Resolution node's (MIT).
+const ASPECTS = [["1:1", 1, 1, "Square"], ["16:9", 16, 9, "Widescreen"], ["19:9", 19, 9, "Cinematic Mobile"], ["2.39:1", 239, 100, "CinemaScope"],
+  ["9:16", 9, 16, "Vertical"], ["4:3", 4, 3, "Classic"], ["5:4", 5, 4, "Classic Photo"], ["3:4", 3, 4, "Portrait"], ["4:5", 4, 5, "Social Portrait"],
+  ["21:9", 21, 9, "Ultrawide"], ["9:21", 9, 21, "Tall"], ["3:2", 3, 2, "Photo"], ["2:3", 2, 3, "Photo Portrait"]];
+const ROUNDING = ["floor", "nearest", "ceil"];
+const evenRound = (v) => (v % 1 === 0.5 ? 2 * Math.round(v / 2) : Math.round(v));     // an exact half goes to the even step, as in Python
+/** The size for a ratio at `mp` megapixels: the width and the height are each rounded to a step of 32, the way asked for. */
+function mpSize([rw, rh], mp, how) {
+  const h = Math.sqrt(mp * 1000000 * rh / rw), w = h * rw / rh, f = how === "floor" ? Math.floor : how === "nearest" ? evenRound : Math.ceil;
+  return [Math.max(32, f(w / 32) * 32), Math.max(32, f(h / 32) * 32)];
 }
-const RATIOS = [[1, 1], [16, 9], [9, 16], [4, 3], [3, 4], [3, 2], [2, 3], [21, 9], [9, 21], [5, 4], [4, 5], [2, 1], [1, 2]];
+const nearRatio = (w, h, off = 0.012) => ASPECTS.map((a) => [Math.abs(Math.log((w / h) / (a[1] / a[2]))), a]).filter(([d]) => d < off).sort((x, y) => x[0] - y[0])[0]?.[1];
 function ratioText(w, h) {
-  const a = w / h, hit = RATIOS.find(([x, y]) => Math.abs(a / (x / y) - 1) < 0.012);
-  return hit ? `${hit[0]}:${hit[1]}` : a >= 1 ? `${a.toFixed(2)}:1` : `1:${(1 / a).toFixed(2)}`;
+  const a = w / h, hit = nearRatio(w, h);
+  return hit ? hit[0] : a >= 1 ? `${a.toFixed(2)}:1` : `1:${(1 / a).toFixed(2)}`;
 }
-/** The pixels Snap aims for. MP mode: the megapixels typed in the MP box. custom: what Geiru Reference To Video is on now. */
-/** The aspect ratio picked on the size row as [w, h], or null on "custom" (keep the shape it has). */
-function pickedRatio(node) {
-  const m = /^(\d+):(\d+)$/.exec(node.properties?.gvs_ratio || "");
-  return m ? [+m[1], +m[2]] : null;
+/** The listed ratio a size belongs to: the closest one that is within one step of 32 on both sides (a size is always
+ *  rounded to 32, so it is never exactly on its ratio). None = "custom". */
+function ratioOf(w, h) {
+  const hit = nearRatio(w, h, 0.2); if (!hit) return null;
+  const h0 = Math.sqrt(w * h * hit[2] / hit[1]), w0 = h0 * hit[1] / hit[2];
+  return Math.abs(w - w0) < 32 && Math.abs(h - h0) < 32 ? hit : null;
 }
-const mpMode = (node) => node.properties?.gvs_mode !== "custom" && +node.properties?.gvs_mp > 0;
-function wantArea(node, t) {
-  const p = node.properties || {};
-  if (p.gvs_mode !== "custom" && +p.gvs_mp > 0) return +p.gvs_mp * 1e6;     // MP is the default mode
-  return t?.known ? t.w.value * t.h.value : H3_AREA;
+/** The shape the size row works with, as [w, h]: the ratio picked, or on "custom" the shape that was typed in. */
+function rowShape(node) {
+  const p = node.properties || {}, hit = ASPECTS.find(([k]) => k === p.gvs_ratio);
+  return hit ? [hit[1], hit[2]] : Array.isArray(p.gvs_shape) && p.gvs_shape[0] > 0 && p.gvs_shape[1] > 0 ? p.gvs_shape : null;
+}
+const roundingOf = (node) => ROUNDING.includes(node.properties?.gvs_round) ? node.properties.gvs_round : "ceil";
+/** The size the size row asks for. */
+function rowSize(node) {
+  const shape = rowShape(node), mp = +node.properties?.gvs_mp;
+  return shape && mp > 0 ? mpSize(shape, mp, roundingOf(node)) : null;
+}
+/** Take over a size that was set on Geiru Reference To Video itself: which ratio it is, and the megapixels that give it. */
+function adoptSize(node, w, h, keep) {                // keep = {ratio, shape}: a locked aspect ratio, which stays as it is
+  const p = node.properties = node.properties || {}, hit = ratioOf(w, h), area = Math.round(w * h / 1e4);
+  delete p.gvs_mode;
+  p.gvs_ratio = keep ? keep.ratio : hit ? hit[0] : "custom"; p.gvs_shape = keep ? keep.shape : hit ? undefined : [w, h]; p.gvs_mp = area / 100; p.gvs_set = `${w}x${h}`; p.gvs_area = w * h;
+  for (let d = 0; d <= Math.max(3, area * 0.08); d++) for (const v of [area - d, area + d]) {
+    if (v < 1) continue;
+    const q = mpSize(rowShape(node), v / 100, roundingOf(node));
+    if (q[0] === w && q[1] === h) { p.gvs_mp = v / 100; return; }
+  }
+}
+/** A new width or height typed here. What isn't locked follows: with the aspect ratio locked the other side follows the
+ *  ratio, with the megapixels locked it makes up for the change, with neither it stays. Both locked: nothing changes. */
+function setSide(node, t, side, v) {
+  const p = node.properties = node.properties || {}, to32 = (x) => Math.max(32, Math.min(4096, Math.round(x / 32) * 32));
+  if (!t?.known || !t.canSet || !Number.isFinite(v) || (p.gvs_lock_ratio && p.gvs_lock_mp)) return;
+  let w = side === "width" ? to32(v) : t.w.value, h = side === "height" ? to32(v) : t.h.value;
+  const ratio = p.gvs_ratio, shape = p.gvs_shape, mp = p.gvs_mp, area = +p.gvs_area || t.w.value * t.h.value;
+  if (p.gvs_lock_ratio) { const [rw, rh] = rowShape(node) || [t.w.value, t.h.value]; if (side === "width") h = to32(w * rh / rw); else w = to32(h * rw / rh); }
+  else if (p.gvs_lock_mp) { if (side === "width") h = to32(area / w); else w = to32(area / h); }
+  adoptSize(node, w, h, p.gvs_lock_ratio ? { ratio, shape } : null);
+  if (p.gvs_lock_mp) { p.gvs_mp = mp; p.gvs_area = area; }
+  t.w.set(w); t.h.set(h);
+}
+/** The size Snap would set: the video's own shape at the megapixels set here. A video close to a listed ratio takes that one. */
+function snapWant(node, shape) {
+  const hit = nearRatio(shape[0], shape[1], 0.025);
+  return { hit, size: mpSize(hit ? [hit[1], hit[2]] : shape, +node.properties?.gvs_mp || 1, roundingOf(node)) };
 }
 /** The state as it is sent to ComfyUI: with Geiru Reference To Video's size in it when that node decides. */
 function sendState(node) {
@@ -322,6 +366,8 @@ function sendState(node) {
   return st;
 }
 
+const LOAD_MS = 4000;
+const mpText = (v) => (+v).toFixed(2) == v ? (+v).toFixed(2) : String(v);
 function getState(node) {
   try { const s = JSON.parse(W(node, "edit_state")?.value || "{}"); return s && typeof s === "object" ? s : {}; } catch { return {}; }
 }
@@ -363,7 +409,7 @@ function outSize(node) {
 // ------------------------------------------------------------------ the panel
 function build(node) {
   injectCss();
-  const g = node._gvs = { shot: 1, shotHow: "", thumbs: [], thumbKey: "", playing: null, ph: 0 };
+  const g = node._gvs = { shot: 1, shotHow: "", thumbs: [], thumbKey: "", playing: null, ph: 0, born: Date.now(), rowMatched: false };
   const root = el("div", "gvs");
   const credit = el("div", "gvs-credit");
   credit.append("Credits: ");
@@ -371,7 +417,9 @@ function build(node) {
   a.title = "The Edit screen's trim, crop and masking come from his Fantastic H3 Prompt Builder (MIT)"; a.style.color = "#ED93B1";
   const dz = el("a", null, "drozbay"); dz.href = "https://github.com/drozbay/MaskVidExperiments"; dz.target = "_blank"; dz.rel = "noopener noreferrer";
   dz.title = "How the mask is fitted to MiniMax H3 follows his MaskVidExperiments (Mask To Latent Space)"; dz.style.color = "#ED93B1";
-  credit.append(a, " (the trim, crop and mask editor), ", dz, " (how the mask is fitted to H3)");
+  const kr = el("a", null, "hyukudan"); kr.href = "https://github.com/hyukudan/comfyui-video-resolution"; kr.target = "_blank"; kr.rel = "noopener noreferrer";
+  kr.title = "The size row works like his Kirei ComfyUI Video Resolution node (MIT)"; kr.style.color = "#ED93B1";
+  credit.append(a, " (the trim, crop and mask editor), ", dz, " (how the mask is fitted to H3), ", kr, " (Kirei sizes)");
   const say = (t) => { msg.textContent = t || ""; };
   g.say = say;
   const changed = () => { node.setDirtyCanvas?.(true, true); sync(node); };
@@ -416,9 +464,9 @@ function build(node) {
   inOv.onchange = () => setOv(+inOv.value || 0);
   const ovPm = pmPair((d) => { const cur = +W(node, "overlap_frames")?.value || 0; setOv(d > 0 ? (cur < 5 ? 5 : cur + 17) : (cur <= 5 ? 0 : cur - 17)); }, "Less overlap (17 frames)", "More overlap (17 frames)");
   inName.onchange = () => { const w = W(node, "split_name"); if (w) w.value = inName.value; changed(); g.checkClips(); };
-  const secLabel = el("span", null, ""); secLabel.style.color = "#999";
+  const secLabel = el("span", null, ""); secLabel.className = "gvs-dim";
   const wrap = (...kids) => { const w = el("span"); w.style.cssText = "display:flex;align-items:center;gap:4px;"; w.append(...kids); return w; };
-  const nLabel = el("span"); nLabel.style.cssText = "color:#ddd;padding-right:46px;";
+  const nLabel = el("span"); nLabel.style.cssText = "color:inherit;padding-right:46px;";
   const grid = el("div", "gvs-grid");
   grid.append(
     wRow("clip_seconds", wrap(inSec, secLabel, secPm), "Clip length, snapped to an H3 length (5 + 17k frames at 24 fps). It turns green when the frame count is a multiple of 3."),
@@ -434,7 +482,7 @@ function build(node) {
   const inVVae = sel("video_vae"), inAVae = sel("audio_vae"), inLimit = sel("size_limit", "", "150px");
   const vvRow = wRow("video_vae", inVVae, "The H3 video VAE, loaded inside the node for the av_latent output. none = the av_latent output is off.");
   const avRow = wRow("audio_vae", inAVae, "The H3 audio VAE, loaded inside the node so the av_latent keeps the video's own sound. none = the sound is made fresh.");
-  const sizeLabel = el("span", null, ""); sizeLabel.style.color = "#ddd";
+  const sizeLabel = el("span", null, ""); sizeLabel.style.color = "inherit";
   const limRow = wRow("clip size", wrap(sizeLabel, inLimit), "The size of the clips. H3 standard: kept inside MiniMax H3's standard picture area (768 x 1344, about one megapixel). as set in Edit: only the Edit screen's size setting applies (bigger clips need much more VRAM). Always 24 fps.");
 
   // --- buttons
@@ -454,77 +502,73 @@ function build(node) {
   bSnap.onclick = () => {
     const t = refTarget(node), shape = videoShape(node);
     if (!t || !shape || !t.canSet) return;
-    node.properties = node.properties || {}; node.properties.gvs_ratio = "custom";      // the video's own shape, not a preset
-    const [w, h] = snapSize(shape, wantArea(node, t), mpMode(node));     // the megapixels picked in the dropdown; custom = what it is on now
+    const { hit, size: [w, h] } = snapWant(node, shape), p = node.properties = node.properties || {};
+    p.gvs_ratio = hit ? hit[0] : "custom"; p.gvs_shape = hit ? undefined : shape; p.gvs_set = `${w}x${h}`; p.gvs_area = w * h;
     t.w.set(w); t.h.set(h);
     say(`Geiru Reference To Video is now ${w}×${h} (${ratioText(shape[0], shape[1])})` + (t.w.wired || t.h.wired ? ", set on the number nodes wired into it." : "."));
     sync(node);
   };
-  // the two numbers themselves, so Geiru Reference To Video's size can be changed from here (steps of 32)
-  const setPick = () => { };
-  const dial = (name) => {
-    const i = el("input"); i.type = "text"; i.inputMode = "numeric"; i.style.cssText = "width:46px;height:20px;box-sizing:border-box;text-align:right;background:#1c1c1c;color:#eee;border:1px solid #555;border-radius:3px;padding:0 4px;font:11px sans-serif;";
-    const put = (v) => { const t = refTarget(node), n = t && (name === "width" ? t.w : t.h); if (!n?.set || !Number.isFinite(v)) return; node.properties = node.properties || {}; node.properties.gvs_ratio = "custom"; n.set(Math.max(32, Math.min(4096, Math.round(v / 32) * 32))); sync(node); };
+  // --- Geiru Reference To Video's size, like Kirei's Video Resolution node: an aspect ratio, the megapixels and the
+  // rounding give the width and height. "custom" is any other shape, typed on Geiru Reference To Video itself.
+  const boxCss = "height:20px;box-sizing:border-box;background:#0a0416;color:#ece4ff;border:1px solid #7347d6;border-radius:3px;font:11px sans-serif;";
+  const dialLab = el("span", "gvs-gl", "R2V size"); dialLab.title = "Geiru Reference To Video's size";
+  const dialRow = el("div", "gvs-row"); dialRow.style.cssText = "align-items:center;gap:4px 8px;flex-wrap:wrap;white-space:nowrap;";
+  const applySize = () => {
+    const t = refTarget(node), want = rowSize(node);
+    if (want && t?.canSet) { t.w.set(want[0]); t.h.set(want[1]); node.properties.gvs_set = want.join("x"); node.properties.gvs_area = want[0] * want[1]; }
+    sync(node);
+  };
+  const arSel = el("select"); arSel.style.cssText = boxCss;
+  for (const [v, label] of [["custom", "custom"], ...ASPECTS.map(([k, , , name]) => [k, `${k} (${name})`])]) { const o = el("option", null, label); o.value = v; arSel.append(o); }
+  arSel.title = "The aspect ratio of the clips. Pick one and it sets Geiru Reference To Video's width and height from the ratio, the megapixels and the rounding. " +
+    "custom: another shape, typed on Geiru Reference To Video. It is picked by itself when that size isn't close to any ratio here. A shape that isn't the video's own crops the clips (shown on the preview).";
+  arSel.onchange = () => {
+    const p = node.properties = node.properties || {}, t = refTarget(node);
+    if (arSel.value === "custom") { p.gvs_shape = rowShape(node) || (t?.known ? [t.w.value, t.h.value] : [16, 9]); p.gvs_ratio = "custom"; sync(node); return; }   // the shape it has now, free to change
+    p.gvs_ratio = arSel.value; p.gvs_shape = undefined;
+    if (!(+p.gvs_mp > 0)) p.gvs_mp = 1;
+    applySize();
+  };
+  const mpIn = el("input"); mpIn.type = "text"; mpIn.inputMode = "decimal"; mpIn.style.cssText = boxCss + "width:44px;text-align:right;padding:0 4px;";
+  const putMP = (mp) => {
+    if (!Number.isFinite(mp)) { sync(node); return; }
+    node.properties = node.properties || {}; node.properties.gvs_mp = Math.max(0.01, Math.min(16, +mp.toFixed(4)));   // saved with the workflow
+    applySize();
+  };
+  mpIn.onchange = () => putMP(parseFloat(mpIn.value.replace(",", ".")));
+  const stepMP = (d) => putMP(+((+node.properties?.gvs_mp || 1) + 0.01 * d).toFixed(4));
+  mpIn.addEventListener("keydown", (e) => { e.stopPropagation(); if (e.key === "Enter") mpIn.blur(); if (e.key === "ArrowUp" || e.key === "ArrowDown") { e.preventDefault(); stepMP(e.key === "ArrowUp" ? 1 : -1); mpIn.value = mpText(node.properties.gvs_mp); } });
+  const mpWrap = wrap(mpIn, el("span", "gvs-gl", "MP"), pmPair(stepMP, "0.01 megapixels less", "0.01 megapixels more"));
+  // the width and height, in steps of 32
+  const dial = (side) => {
+    const i = el("input"); i.type = "text"; i.inputMode = "numeric"; i.style.cssText = boxCss + "width:44px;text-align:right;padding:0 4px;";
+    const put = (v) => { setSide(node, refTarget(node), side, v); sync(node); };
+    const step = (d) => { const t = refTarget(node), n = side === "width" ? t?.w.value : t?.h.value; if (n > 0) put(n + 32 * d); };
     i.onchange = () => put(parseFloat(i.value));
-    i.addEventListener("keydown", (e) => { e.stopPropagation(); if (e.key === "Enter") i.blur(); if (e.key === "ArrowUp" || e.key === "ArrowDown") { e.preventDefault(); put((parseFloat(i.value) || 0) + (e.key === "ArrowUp" ? 32 : -32)); } });
-    const pm = pmPair((d) => put((parseFloat(i.value) || 0) + 32 * d), "32 pixels less", "32 pixels more", i);
-    return { i, wrap: wrap(i, pm) };
+    i.addEventListener("keydown", (e) => { e.stopPropagation(); if (e.key === "Enter") i.blur(); if (e.key === "ArrowUp" || e.key === "ArrowDown") { e.preventDefault(); step(e.key === "ArrowUp" ? 1 : -1); const t = refTarget(node); i.value = String((side === "width" ? t?.w : t?.h)?.value ?? "?"); } });
+    return { i, wrap: wrap(i, pmPair(step, "32 pixels less", "32 pixels more")) };
   };
   const dW = dial("width"), dH = dial("height");
-  const dialLab = el("span", "gvs-gl", "R2V size"); dialLab.title = "Geiru Reference To Video's size";
-  const dialRow = el("div", "gvs-row"); dialRow.style.cssText = "align-items:center;gap:6px;flex-wrap:nowrap;white-space:nowrap;overflow:hidden;";
-  // megapixels: changes the size and keeps the shape Geiru Reference To Video has now
-  const mpIn = el("input"); mpIn.type = "text"; mpIn.inputMode = "decimal"; mpIn.style.cssText = dW.i.style.cssText; mpIn.style.width = "40px";
-  const putMP = (mp) => {
-    const t = refTarget(node); if (!t?.canSet || !Number.isFinite(mp)) return;
-    // keep the shape it has now. When that is the video's own shape rounded to steps of 32, work from the video's
-    // true shape, so growing and shrinking doesn't drift away from it
-    const vs0 = videoShape(node);
-    let shape = t.known ? [t.w.value, t.h.value] : vs0; if (!shape) return;
-    if (t.known && vs0 && Math.abs(Math.log((shape[0] / shape[1]) / (vs0[0] / vs0[1]))) < 0.05) shape = vs0;
-    shape = pickedRatio(node) || shape;                                // a picked aspect ratio decides the shape
-    mp = Math.max(0.05, Math.min(8, +mp.toFixed(2)));
-    node.properties = node.properties || {}; node.properties.gvs_mp = mp;        // what was asked for; saved with the workflow
-    const [w, h] = snapSize(shape, mp * 1e6, true);
-    t.w.set(w); t.h.set(h); sync(node);
+  const whWrap = wrap(el("span", "gvs-gl", "width"), dW.wrap, el("span", "gvs-gl", "× height"), dH.wrap); whWrap.style.gap = "6px";
+  // the two locks: what they hold when the width or the height is changed here
+  const lock = (key, tip) => {
+    const x = el("span", "gvs-lock"); x.innerHTML = '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="7" width="10" height="7" rx="1.6"/><path class="sh"/></svg>';
+    x.title = tip;
+    x.onclick = () => { node.properties = node.properties || {}; node.properties[key] = !node.properties[key]; sync(node); };
+    x.show = () => { const on = !!node.properties?.[key]; x.classList.toggle("on", on); x.parentNode?.classList.toggle("on", on); x.querySelector(".sh").setAttribute("d", on ? "M5 7V5a3 3 0 0 1 6 0v2" : "M5 7V4.2a3 3 0 0 1 5.8-1"); };
+    x.show(); return x;
   };
-  mpIn.onchange = () => { putMP(parseFloat(mpIn.value)); };
-  mpIn.addEventListener("keydown", (e) => { e.stopPropagation(); if (e.key === "Enter") mpIn.blur(); if (e.key === "ArrowUp" || e.key === "ArrowDown") { e.preventDefault(); putMP((parseFloat(mpIn.value) || 1) + (e.key === "ArrowUp" ? 0.05 : -0.05)); } });
-  const mpWrap = wrap(mpIn, el("span", "gvs-gl", "MP"), pmPair((d) => { putMP((parseFloat(mpIn.value) || 1) + 0.05 * d); }, "0.05 megapixels less", "0.05 megapixels more"));
-  mpWrap.title = "Megapixels (millions of pixels: width × height). Changing it resizes Geiru Reference To Video and keeps its shape. The width and height are each rounded UP to the next step of 32 pixels (like Kirei's Video Resolution node on ceil), so the size you get is a little over the number typed. H3's standard is about 1.03.";
-  // two ways to set the size. custom: type the width and height. MP: type the megapixels; the aspect ratio is kept.
-  const mpSel = el("select"); mpSel.style.cssText = "height:20px;background:#1c1c1c;color:#eee;border:1px solid #555;border-radius:3px;font:11px sans-serif;";
-  for (const [v, label] of [["mp", "MP"], ["custom", "custom"]]) { const o = el("option", null, label); o.value = v; mpSel.append(o); }
-  mpSel.title = "custom: you set the width and height. MP: you set the megapixels, and the width and height follow, keeping the aspect ratio. Snap keeps the megapixels either way.";
-  mpSel.onchange = () => {
-    node.properties = node.properties || {}; node.properties.gvs_mode = mpSel.value;
-    const t = refTarget(node);
-    if (mpSel.value === "mp" && t?.known && !(+node.properties.gvs_mp > 0)) node.properties.gvs_mp = +(t.w.value * t.h.value / 1e6).toFixed(2);
-    sync(node);
-  };
-  mpSel.addEventListener("pointerdown", (e) => e.stopPropagation());
-  // the aspect ratio: custom keeps whatever shape it has; a preset reshapes Geiru Reference To Video to it
-  const arSel = el("select"); arSel.style.cssText = mpSel.style.cssText;
-  for (const v of ["custom", ...RATIOS.map(([x, y]) => `${x}:${y}`)]) { const o = el("option", null, v); o.value = v; arSel.append(o); }
-  arSel.title = "The aspect ratio (shape) of Geiru Reference To Video's size. custom: it keeps the shape it has, or the one you type. " +
-    "Pick a ratio and the width and height change to it, keeping the megapixels. A shape that isn't the video's own crops the clips (shown on the preview).";
-  arSel.onchange = () => {
-    node.properties = node.properties || {}; node.properties.gvs_ratio = arSel.value;
-    const t = refTarget(node), r = pickedRatio(node);
-    if (r && t?.canSet) {
-      if (mpMode(node)) { putMP(+node.properties.gvs_mp); return; }
-      const [w, h] = snapSize(r, t.known ? t.w.value * t.h.value : H3_AREA);
-      t.w.set(w); t.h.set(h);
-    }
-    sync(node);
-  };
-  arSel.addEventListener("pointerdown", (e) => e.stopPropagation());
-  const arWrap = wrap(el("span", "gvs-gl", "aspect"), arSel); g.arSel = arSel; g.arWrap = arWrap;
-  const sizeNote = el("span", "gvs-gl", ""); g.sizeNote = sizeNote;
-  const whWrap = wrap(el("span", "gvs-gl", "width"), dW.wrap, el("span", "gvs-gl", "× height"), dH.wrap); g.whWrap = whWrap;
-  g.mpIn = mpIn; g.mpWrap = mpWrap; g.mpSel = mpSel;
-  dialRow.append(dialLab, mpSel, mpWrap, arWrap, whWrap, sizeNote);
-  dialRow.title = "Geiru Reference To Video's width and height. Changing them here changes them on that node (or on the number nodes wired into it). The clips are cropped to this shape and resized to this size when the workflow runs.";
+  const lockAr = lock("gvs_lock_ratio", "Lock the aspect ratio: changing the width or height changes the other one with it, and the megapixels follow. With both locks on, the width and height can't be changed.");
+  const lockMp = lock("gvs_lock_mp", "Lock the megapixels: making the width or height bigger makes the other one smaller, and the aspect ratio follows. With both locks on, the width and height can't be changed.");
+  const rdSel = el("select"); rdSel.style.cssText = boxCss;
+  for (const v of ROUNDING) { const o = el("option", null, v); o.value = v; rdSel.append(o); }
+  rdSel.onchange = () => { node.properties = node.properties || {}; node.properties.gvs_round = rdSel.value; applySize(); };
+  for (const x of [arSel, rdSel]) x.addEventListener("pointerdown", (e) => e.stopPropagation());
+  const rdWrap = wrap(el("span", "gvs-gl", "rounding"), rdSel);
+  // each lock sits inside the box it locks
+  const lkBox = (lk, field) => { const x = el("span", "gvs-lkbox"); x.append(lk, field); return x; };
+  const arWrap = wrap(dialLab, lkBox(lockAr, arSel)); mpWrap.prepend(lkBox(lockMp, mpIn));
+  dialRow.append(arWrap, mpWrap, whWrap, rdWrap);
   bSnap.classList.add("gvs-snap");
   { const ew = W(node, "edit_state"); if (ew) ew.serializeValue = () => JSON.stringify(sendState(node)); }   // the run gets that node's size as it is at that moment
   const cropBox = el("div", "gvs-cropbox"); cropBox.style.display = "none";
@@ -573,7 +617,7 @@ function build(node) {
   byBox.onchange = () => { const w = W(node, "bypass"); if (w) w.value = byBox.checked; g.syncBypass(); node.setDirtyCanvas?.(true, true); };
   root.append(credit, byRow, body, msg);
   swallow(root);
-  Object.assign(g, { dW, dH, dialRow, bSnap, cropBox, strip, vtag, vbox, cells, bMask, root, inSec, inOv, inName, inVVae, inAVae, inLimit, secLabel, nLabel, sizeLabel, nm, meta, cv, vid, view, now, out, bar, body });
+  Object.assign(g, { arSel, mpIn, mpWrap, dW, dH, whWrap, lockAr, lockMp, rdSel, rdWrap, dialRow, bSnap, cropBox, strip, vtag, vbox, cells, bMask, root, inSec, inOv, inName, inVVae, inAVae, inLimit, secLabel, nLabel, sizeLabel, nm, meta, cv, vid, view, now, out, bar, body });
 
   // --- loading a video
   const loadFile = async (annotated) => {
@@ -899,8 +943,8 @@ function paint(node) {
   if (w > 100 && cv.width !== w) cv.width = w;
   const c = cv.getContext("2d"), Wd = cv.width, H = cv.height, p = plan(node);
   c.clearRect(0, 0, Wd, H);
-  c.fillStyle = "#1c1c1c"; c.fillRect(0, 0, Wd, H);
-  if (!p) { c.fillStyle = "#777"; c.font = "22px sans-serif"; c.fillText("Load a video to see its clips here.", 20, H / 2 + 8); g.vbox.style.display = "none"; return; }
+  c.fillStyle = "#0a0416"; c.fillRect(0, 0, Wd, H);
+  if (!p) { c.fillStyle = "#b39ae6"; c.font = "22px sans-serif"; c.fillText("Load a video to see its clips here.", 20, H / 2 + 8); g.vbox.style.display = "none"; return; }
   const span = spanOf(p), X = (t) => t / span * Wd, N = g.thumbN || THUMBS;
   // the filmstrip: small frames across the kept video, each one cut to fill its cell
   for (let i = 0; i < N; i++) {
@@ -908,7 +952,7 @@ function paint(node) {
     if (t && (i + 0.5) / N * span <= p.kept + 0.01) {
       const k = Math.max(cw / t.width, FILM_H / t.height), sw = cw / k, sh = FILM_H / k;
       c.drawImage(t, (t.width - sw) / 2, (t.height - sh) / 2, sw, sh, x0, 0, cw, FILM_H);
-    } else { c.fillStyle = i % 2 ? "#26262a" : "#2b2b30"; c.fillRect(x0, 0, cw, FILM_H); }
+    } else { c.fillStyle = i % 2 ? "#150a28" : "#1c0f36"; c.fillRect(x0, 0, cw, FILM_H); }
   }
   if (p.kept < span) { c.fillStyle = "rgba(0,0,0,.6)"; c.fillRect(X(p.kept), 0, Wd - X(p.kept), FILM_H); }
   const mk = maskSpan(node, p);                     // the stretch that has a mask: a pink band along the bottom of the pictures
@@ -924,7 +968,7 @@ function paint(node) {
   p.clips.forEach((k, i) => {
     const y = BOX_Y + (i % 2) * BOX_STEP, x0 = X(k.s) + 2, bw = Math.max(6, X(k.e) - X(k.s) - 4), on = i === playing, cur = i === g.shot - 1;
     c.beginPath(); c.roundRect ? c.roundRect(x0, y, bw, BOX_H, 8) : c.rect(x0, y, bw, BOX_H);
-    c.strokeStyle = "#1c1c1c"; c.lineWidth = 10; c.stroke();              // the gap around it, cut out of the box underneath
+    c.strokeStyle = "#0a0416"; c.lineWidth = 10; c.stroke();              // the gap around it, cut out of the box underneath
     c.fillStyle = on ? "#D4537E" : "#43222f"; c.strokeStyle = cur ? "#fff" : "#D4537E"; c.lineWidth = cur ? 4 : 2.5;
     c.fill(); c.stroke();
     c.fillStyle = "#D4537E"; c.fillRect(X(k.s), 0, 2, FILM_H);          // where the clip starts, on the pictures
@@ -933,7 +977,7 @@ function paint(node) {
     const fits = c.measureText(long).width <= bw - 12, label = fits ? long : num, lw = c.measureText(label).width;
     c.fillText(label, lw <= bw - 12 ? x0 + 8 : x0 + Math.max(1, (bw - lw) / 2), y + 25);
   });
-  c.fillStyle = "#888"; c.font = "18px sans-serif";
+  c.fillStyle = "#b39ae6"; c.font = "18px sans-serif";
   const stp = span > 120 ? 30 : span > 40 ? 10 : span > 12 ? 5 : 1;
   for (let t = 0; t <= span; t += stp) c.fillText(t + "s", Math.min(X(t) + 2, Wd - 40), H - 8);
   // the playhead and the viewer that rides it (it shows the frame under the playhead, playing or scrubbing)
@@ -969,7 +1013,7 @@ function sync(node) {
   g.inSec.title = fIn ? "Set by the clip_frames input. The wired number arrives when you press Run, so this shows the last run's value." : "";
   g.inOv.title = oIn ? "Set by the context_overlap input. The wired number arrives when you press Run, so this shows the last run's value." : "";
   g.secLabel.textContent = L + "f" + (fIn ? " · from input" : "");
-  g.secLabel.style.color = m3 ? "#5DCAA5" : "#999"; g.inSec.style.color = m3 ? "#5DCAA5" : "";
+  g.secLabel.style.color = m3 ? "#5DCAA5" : ""; g.inSec.style.color = m3 ? "#5DCAA5" : "";
   g.secLabel.title = m3 ? L + " frames: a multiple of 3, a good length." : "";
   g.nLabel.textContent = p && p.clips.length ? String(p.clips.length) : "–";
   // --- Geiru Reference To Video's size: what it means for this video, and the snap button
@@ -978,34 +1022,35 @@ function sync(node) {
   g.inLimit.style.display = T?.size ? "none" : "";
   g.dialRow.style.display = T ? "" : "none";
   if (T) {
-    const mode = node.properties?.gvs_mode === "custom" ? "custom" : "mp", now = T.known ? T.w.value * T.h.value / 1e6 : 0;
-    if (document.activeElement !== g.mpSel) g.mpSel.value = mode;
-    g.mpSel.disabled = !T.canSet; g.mpSel.style.opacity = T.canSet ? "" : ".5";
-    // both are always shown: the megapixels and the width and height. The one this mode doesn't set is greyed out
-    // and just shows what the size is now.
-    g.whWrap.style.display = "flex"; g.mpWrap.style.display = "flex";
-    g.sizeNote.textContent = "";
-    const mpOn = mode === "mp" && T.canSet;
-    if (document.activeElement !== g.mpIn) g.mpIn.value = mode === "mp" && +node.properties?.gvs_mp > 0 ? (+node.properties.gvs_mp).toFixed(2) : (now ? now.toFixed(2) : "?");
-    g.mpIn.disabled = !mpOn; g.mpWrap.style.opacity = mpOn ? "" : ".45"; g.mpWrap.style.pointerEvents = mpOn ? "" : "none";
-    // the aspect ratio: a picked preset only stays picked while the size still has that shape
-    let ar = pickedRatio(node);
-    if (ar && T.known && Math.abs(Math.log((T.w.value / T.h.value) / (ar[0] / ar[1]))) > 0.09) { node.properties.gvs_ratio = "custom"; ar = null; }
-    if (document.activeElement !== g.arSel) g.arSel.value = ar ? `${ar[0]}:${ar[1]}` : "custom";
-    g.arSel.disabled = !T.canSet; g.arWrap.style.opacity = T.canSet ? "" : ".45";
-  }
-  if (T) for (const [d, n] of [[g.dW, T.w], [g.dH, T.h]]) {
-    if (document.activeElement !== d.i) d.i.value = n.value > 0 ? String(n.value) : "?";
-    const on = !!n.set && node.properties?.gvs_mode === "custom";      // in MP mode the width and height follow the megapixels
-    d.i.disabled = !on; d.wrap.style.opacity = on ? "" : ".45"; d.wrap.style.pointerEvents = on ? "" : "none";
-    d.i.title = !n.set ? "This number comes from a node that can't be set from here." : !on ? "The size now. Switch to custom to set the width and height yourself." : n.wired ? "Set on the number node wired into Geiru Reference To Video." : "";
+    // Another width or height was set on Geiru Reference To Video itself: the row follows it. While a workflow is still
+    // loading, that node may not have its saved size yet, so a row that has its size saved waits a few seconds.
+    if (T.known) {
+      const cur = `${T.w.value}x${T.h.value}`, p = node.properties || {};
+      if (p.gvs_set === cur) g.rowMatched = true;
+      else if (g.rowMatched || Date.now() - g.born > LOAD_MS || !(p.gvs_set || p.gvs_mode || p.gvs_ratio)) { adoptSize(node, T.w.value, T.h.value); g.rowMatched = true; }
+    }
+    const mp = +node.properties?.gvs_mp, on = T.canSet;
+    g.arSel.value = ASPECTS.some(([k]) => k === node.properties?.gvs_ratio) ? node.properties.gvs_ratio : "custom"; g.rdSel.value = roundingOf(node);
+    set(g.mpIn, mp > 0 ? mpText(mp) : "?");
+    g.arSel.disabled = !T.canSet; g.arSel.style.opacity = T.canSet ? "" : ".45";
+    for (const x of [g.mpWrap, g.rdWrap]) { x.style.opacity = on ? "" : ".45"; x.style.pointerEvents = on ? "" : "none"; }
+    g.mpIn.disabled = g.rdSel.disabled = !on;
+    g.lockAr.show(); g.lockMp.show();
+    const held = !!(node.properties?.gvs_lock_ratio && node.properties?.gvs_lock_mp), side = T.canSet && T.known && !held;
+    for (const [d, n] of [[g.dW, T.w], [g.dH, T.h]]) { set(d.i, n.value > 0 ? String(n.value) : "?"); d.i.disabled = !side; }
+    g.whWrap.style.opacity = side ? "" : ".45"; for (const d of [g.dW, g.dH]) d.wrap.style.pointerEvents = side ? "" : "none";
+    g.whWrap.title = (held ? "The aspect ratio and the megapixels are both locked, so the width and height can't change. " : "") + "Geiru Reference To Video's width × height, in steps of 32" + (T.known ? `: ${(T.w.value * T.h.value / 1e6).toFixed(3)} MP` : "") + ".";
+    const why = !T.canSet ? "Geiru Reference To Video's width or height comes from a node that can't be set from here (a math node, for example)." : "";
+    g.dialRow.title = why;
+    g.mpWrap.title = "The megapixels to aim for (1 MP = 1,000,000 pixels: width × height). H3's standard is about 1.03. The aspect ratio stays the same, on custom too.";
+    g.rdWrap.title = "The width and height have to be multiples of 32. floor rounds each one down, nearest to the closest, ceil up (never under the megapixels asked for).";
   }
   if (!T) {
     g.bSnap.disabled = true; g.bSnap.classList.add("snapoff");
     g.bSnap.textContent = shape ? `aspect ratio ${ratioText(shape[0], shape[1])}` : "⤢ Snap to the video's aspect ratio";
     g.bSnap.title = "Wire this node's av_latent into Geiru Reference To Video's video splitter input. That node's width and height then set the clips' size, and this button can snap them to the video's aspect ratio.";
   } else if (shape) {
-    const want = snapSize(shape, wantArea(node, T), mpMode(node)), is = T.size;
+    const want = snapWant(node, shape).size, is = T.size;
     const same = is && is[0] === want[0] && is[1] === want[1];
     if (is) {                                         // how much of the picture the crop takes off, and where
       const a = shape[0] / shape[1], ta = is[0] / is[1];
@@ -1131,9 +1176,9 @@ app.registerExtension({
     const onCreated = nodeType.prototype.onNodeCreated;
     nodeType.prototype.onNodeCreated = function () {
       const r = onCreated?.apply(this, arguments);
-      this.color = TITLE_PINK; this.bgcolor = CHARCOAL;
-      theme(this, CHARCOAL);
-      const node = this, timer = setInterval(() => { if (node.graph) theme(node, CHARCOAL); }, 700);
+      this.color = TITLE_PINK; this.bgcolor = PURPLE;
+      theme(this, PURPLE);
+      const node = this, timer = setInterval(() => { if (node.graph) theme(node, PURPLE); }, 700);
       const removed = this.onRemoved;
       this.onRemoved = function () { clearInterval(timer); return removed?.apply(this, arguments); };
       prep(this);
@@ -1148,12 +1193,12 @@ app.registerExtension({
       // the first output was called "video"; a saved workflow still has that name on it
       const o0 = this.outputs?.[0]; if (o0 && o0.name === "video") { o0.name = "base_video"; if (o0.label === "video") delete o0.label; if (o0.localized_name === "video") o0.localized_name = "base_video"; }
       prep(this);
-      if (this._gvs) { this._gvs.syncBypass(); this._gvs.thumbKey = ""; sync(this); this._gvs.checkClips(); }
+      if (this._gvs) { this._gvs.born = Date.now(); this._gvs.rowMatched = false; this._gvs.syncBypass(); this._gvs.thumbKey = ""; sync(this); this._gvs.checkClips(); }
       return r;
     };
     const onResize = nodeType.prototype.onResize;
     nodeType.prototype.onResize = function (size) {
-      if (size && this._gvs) { size[0] = Math.max(size[0], MIN_W); requestAnimationFrame(() => paint(this)); }
+      if (size && this._gvs) { size[0] = Math.max(size[0], MIN_W); const wide = size[0] !== this._gvs.wide; this._gvs.wide = size[0]; requestAnimationFrame(() => { paint(this); if (wide) fit(this); }); }
       return onResize?.apply(this, arguments);
     };
     const onRemoved = nodeType.prototype.onRemoved;
@@ -1186,7 +1231,7 @@ setInterval(async () => {
     if (s == null) { const inp = n.inputs?.find((i) => i.name === "shot_number"); if (!inp || inp.link == null) { s = await counterShot(); how = s != null ? " (Shot Counter)" : " (no counter)"; } }
     if (s == null) s = how ? 1 : g.shot;
     // Geiru Reference To Video being wired in, unplugged or resized changes the clips' size and the crop shown here
-    const t = refTarget(n), sig = t ? [t.ref.id, t.w.value, t.h.value, !!t.w.set, !!t.h.set].join("|") : "";
+    const t = refTarget(n), sig = t ? [t.ref.id, t.w.value, t.h.value, !!t.w.set, !!t.h.set, Date.now() - g.born > LOAD_MS].join("|") : "";
     if (s !== g.shot || how !== g.shotHow || sig !== g.refSig) { g.shot = s; g.shotHow = how; g.refSig = sig; sync(n); }
   }
 }, 1500);

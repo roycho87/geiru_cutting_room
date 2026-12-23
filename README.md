@@ -255,10 +255,18 @@ The trim, crop and mask editor is from **[Adudeguyman](https://github.com/Adudeg
 Geiru Reference To Video's width and height set the size of the clips. When the workflow runs, the video is cropped to that shape and resized to that size. Nothing is stretched.
 
 - The preview shows what will be cropped: the kept part has a dashed outline and the rest is darkened.
-- **Snap to the video's aspect ratio** (under the preview) sets Geiru Reference To Video to the size nearest your video's shape, keeping its megapixels.
-- The size row has two modes. **MP**: set the megapixels, and the width and height follow. **custom**: set the width and height yourself. Both are always shown; the one you're not setting is greyed out and shows the size now.
-- In MP mode the width and height are each rounded up to the next step of 32, so 0.50 MP at 16:9 gives 960×544.
-- **aspect** picks the shape: **custom** (the default) keeps the shape it has, or pick a ratio like 16:9 or 9:16 and the size changes to it, keeping the megapixels.
+- **Snap to the video's aspect ratio** (under the preview) sets Geiru Reference To Video to your video's shape at the megapixels set in the size row.
+- The size row works like the Kirei Video Resolution node: pick an **aspect ratio**, type the **megapixels**, and pick the **rounding** (floor, nearest or ceil). The width and height follow, in steps of 32. For example, 16:9 at 0.50 MP on ceil gives 960×544.
+- You can also type the **width** and **height**. The aspect ratio then changes to the closest one in the list, or to **custom** when none is close. Changing the megapixels always keeps the shape, on custom too.
+- The two **locks** decide what happens when you change the width or height:
+
+| Locked | What happens |
+|---|---|
+| Nothing | The other side stays. The megapixels and aspect ratio follow. |
+| Aspect ratio | The other side changes with it, and the megapixels follow. |
+| Megapixels | The other side makes up for it, and the aspect ratio follows. |
+| Both | The width and height are greyed out. |
+
 - If the width and height are wired from plain number nodes, the button and the boxes change those nodes. If they come from a node that can't be set (a math node), the button shows the aspect ratio and the size to type in by hand.
 
 Without Geiru Reference To Video, the node sizes the clips itself (inside H3's standard picture area by default).
@@ -369,6 +377,7 @@ Needs ffmpeg (on your system, or from the `imageio-ffmpeg` package).
 **Geiru Video Splitter**
 - **[Adudeguyman](https://github.com/Adudeguyman/ComfyUI-Fantastic-MiniMaxH3-PromptBuilder)**: the trim, crop and mask editor, the layer mask, Auto Mask and the latent mask are from Fantastic MiniMax H3 Prompt Builder (MIT).
 - **[drozbay](https://github.com/drozbay/MaskVidExperiments)**: how the mask is cleaned, grown and fitted to H3's latent (Latent mask settings) follows Mask Cleanup and Mask To Latent Space from his MaskVidExperiments (GPL-3.0).
+- **[hyukudan](https://github.com/hyukudan/comfyui-video-resolution)**: the size row's aspect ratios, megapixels and rounding follow his Kirei ComfyUI Video Resolution node (MIT).
 - **SAM 3.1** by Meta does the Auto Mask, through ComfyUI's own SAM 3 nodes. Its weights come under the [SAM License](https://github.com/facebookresearch/sam3/blob/main/LICENSE).
 
 **Geiru Clip Combiner**

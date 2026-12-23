@@ -13,7 +13,8 @@ const COUNTER = "H3ClownShotCounter";
 const ROUTE = "/geiru_audio_splitter";
 const FPS = 24;
 const TITLE_PINK = "#c2407a";
-const BODY_PINK = "#000000";   // black body, like Geiru Save / Load Latent
+const BODY_TEAL = "#042221";   // dark teal body
+const OLD_BLACK = "#000000";   // the body before it went teal: saved nodes change over by themselves
 const LIGHT_BODY = "#6e2347";  // ComfyUI light theme: the Geiru Context Suite's body colour (the theme shows it pink)
 
 // ComfyUI's light themes lighten every node (LiteGraph.nodeLightness above 0). Then the body takes the Geiru Context
@@ -25,8 +26,8 @@ function lightTheme() {
   return on;
 }
 function themeSplitter(node) {
-  const want = lightTheme() ? LIGHT_BODY : BODY_PINK;
-  if ([BODY_PINK, LIGHT_BODY].includes(String(node.bgcolor || "").toLowerCase()) && node.bgcolor !== want) {
+  const want = lightTheme() ? LIGHT_BODY : BODY_TEAL;
+  if ([BODY_TEAL, OLD_BLACK, LIGHT_BODY].includes(String(node.bgcolor || "").toLowerCase()) && node.bgcolor !== want) {
     node.bgcolor = want; node.setDirtyCanvas?.(true, true);
   }
 }
@@ -35,63 +36,63 @@ const VC_DEFAULT = { use: "original", source: "", target: "", converted: "", lan
   exaggeration: 0.5, temperature: 0.8, cfg_weight: 0.5, passes: 1, chunk: 30, chunk_method: "smart" };
 
 const CSS = `
-.gas{display:flex;flex-direction:column;gap:6px;color:#ddd;font:11px/1.3 sans-serif;width:100%;box-sizing:border-box;padding:0 0 4px;}
+.gas{display:flex;flex-direction:column;gap:6px;color:#e6fffb;font:11px/1.3 sans-serif;width:100%;box-sizing:border-box;padding:0 0 4px;}
 .gas *{box-sizing:border-box;}
-.gas-credit{color:#8a8a8a;font-size:10px;}
-.gas-pn{background:#232323;border-radius:6px;padding:7px;}
-.gas-file{display:flex;align-items:center;gap:6px;background:#1c1c1c;border-radius:4px;height:24px;padding:0 6px;min-width:0;border:1px solid transparent;flex:1;}
+.gas-credit{color:#8cc9c2;font-size:10px;}
+.gas-pn{background:#062b2a;border:1px solid #35b5aa;border-radius:8px;padding:7px;}
+.gas-file{display:flex;align-items:center;gap:6px;background:#021514;border-radius:5px;height:24px;padding:0 6px;min-width:0;border:1px solid #23857e;flex:1;}
 .gas-file.drag{border-color:#D4537E;}
 .gas-side.drag{border-color:#D4537E;background:#2a1820;}
-.gas-sess{background:#1d1d1d;border:1px solid #D4537E;border-radius:6px;padding:6px;margin:4px 0 6px;flex-direction:column;gap:5px;flex-shrink:0;}
-.gas-sess input{flex:1;min-width:0;height:22px;background:#111;color:#eee;border:1px solid #444;border-radius:4px;padding:0 6px;font:11px sans-serif;}
+.gas-sess{background:#062b2a;border:1px solid #D4537E;border-radius:6px;padding:6px;margin:4px 0 6px;flex-direction:column;gap:5px;flex-shrink:0;}
+.gas-sess input{flex:1;min-width:0;height:22px;background:#021514;color:#e6fffb;border:1px solid #23857e;border-radius:4px;padding:0 6px;font:11px sans-serif;}
 .gas-sess .ls{max-height:170px;overflow-y:auto;}
-.gas-sess .it{display:flex;gap:8px;align-items:baseline;padding:3px 6px;border-radius:3px;cursor:pointer;color:#ddd;}
+.gas-sess .it{display:flex;gap:8px;align-items:baseline;padding:3px 6px;border-radius:3px;cursor:pointer;color:#e6fffb;}
 .gas-sess .it:hover{background:#72243E;}
 .gas-sess .it .n{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
-.gas-sess .it .d{color:#888;font-size:10px;white-space:nowrap;}
+.gas-sess .it .d{color:#8cc9c2;font-size:10px;white-space:nowrap;}
 .gas-sess .it .au{color:#FAC775;font-size:9px;}
-.gas-sess .hint{color:#888;font-size:10px;}
-.gas-dim{color:#777;}
+.gas-sess .hint{color:#8cc9c2;font-size:10px;}
+.gas-dim{color:#8cc9c2;}
 .gas-b.pk.stop{background:#A32D2D;border-color:#E24B4A;color:#fff;}
-.gas-pm{display:inline-block;width:18px;height:16px;line-height:15px;text-align:center;margin-left:2px;background:#333;border:1px solid #666;border-radius:3px;color:#eee;font:bold 12px sans-serif;cursor:pointer;user-select:none;vertical-align:middle;}
+.gas-pm{display:inline-block;width:18px;height:14px;line-height:12px;text-align:center;margin-left:2px;background:#0b3a38;border:1px solid #23857e;border-radius:7px;color:#e6fffb;font:bold 11px/12px sans-serif;cursor:pointer;user-select:none;vertical-align:middle;}
 .gas-pm:hover{background:#72243E;border-color:#D4537E;}
 .gas-file .nm{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
-.gas-file .dim{color:#999;}
-.gas-ic{cursor:pointer;color:#999;padding:0 2px;}
+.gas-file .dim{color:#8cc9c2;}
+.gas-ic{cursor:pointer;color:#8cc9c2;padding:0 2px;}
 .gas-ic:hover{color:#fff;}
 .gas-row{display:flex;gap:5px;align-items:center;min-width:0;}
 .gas > *, .gas-col > *, .gas-pn > *{flex-shrink:0;}
-.gas-b{cursor:pointer;border:1px solid #4a4a4a;background:#353535;color:#ddd;border-radius:4px;height:24px;padding:0 6px;font:11px sans-serif;flex:1;white-space:nowrap;}
-.gas-b:hover{background:#404040;}
+.gas-b{cursor:pointer;border:1px solid #23857e;background:#0b3a38;color:#e6fffb;border-radius:4px;height:24px;padding:0 6px;font:11px sans-serif;flex:1;white-space:nowrap;}
+.gas-b:hover{background:#125550;border-color:#4fe3d2;}
 .gas-b:disabled{opacity:.45;cursor:default;}
 .gas-b.pk{background:#72243E;border-color:#993556;color:#fff;}
-.gas-b.pk:hover{background:#8a2c4b;}
+.gas-b.pk:hover{background:#8a2c4b;border-color:#D4537E;}
 .gas-b.rec{border-color:#a33;color:#F09595;flex:0 0 auto;}
 .gas-b.rec.on{background:#791F1F;color:#fff;}
 .gas-b.sm{flex:0 0 auto;}
 .gas-b.t{height:20px;flex:0 0 auto;font-size:10px;padding:0 5px;}
-.gas-w{display:flex;justify-content:space-between;align-items:center;background:#1c1c1c;border-radius:10px;height:20px;padding:0 4px 0 10px;min-width:0;}
-.gas-w>span{color:#999;white-space:nowrap;}
-.gas-w input,.gas-w select{background:transparent;color:#ddd;border:none;text-align:right;font:11px sans-serif;width:90px;height:18px;outline:none;min-width:0;}
+.gas-w{display:flex;justify-content:space-between;align-items:center;background:#021514;border:1px solid #23857e;border-radius:10px;height:20px;padding:0 4px 0 10px;min-width:0;}
+.gas-w>span{color:#8cc9c2;white-space:nowrap;}
+.gas-w input,.gas-w select{background:transparent;color:#e6fffb;border:none;text-align:right;font:11px sans-serif;width:90px;height:18px;outline:none;min-width:0;}
 .gas-w select{text-align-last:right;}
-.gas-w select option{background:#222;color:#ddd;}
-.gas-w input:focus{background:#262626;border-radius:4px;}
+.gas-w select option{background:#062b2a;color:#e6fffb;}
+.gas-w input:focus{background:#0a3331;border-radius:4px;}
 .gas-grid{display:grid;grid-template-columns:1fr 1fr;gap:4px 6px;}
 .gas-col{display:flex;flex-direction:column;gap:4px;}
-.gas-gl{color:#777;font-size:10px;}
-.gas-lb{color:#999;width:66px;flex:0 0 66px;}
+.gas-gl{color:#8cc9c2;font-size:10px;}
+.gas-lb{color:#8cc9c2;width:66px;flex:0 0 66px;}
 .gas-tabs{display:flex;gap:5px;flex-wrap:wrap;margin:4px 0;}
-.gas-tab{padding:3px 10px;border-radius:4px;background:#2a2a2a;border:1px solid #444;color:#bbb;cursor:pointer;font:12px sans-serif;user-select:none;}
+.gas-tab{padding:3px 10px;border-radius:4px;background:#0b3a38;border:1px solid #23857e;color:#e6fffb;cursor:pointer;font:12px sans-serif;user-select:none;}
 .gas-tab.on{background:#72243E;border-color:#D4537E;color:#fff;}
 .gas-tab.act{background:transparent;border:1px dashed #D4537E;color:#ED93B1;}
 .gas-latnote{background:#3a1f2c;border:1px solid #D4537E;border-radius:5px;padding:5px 8px;margin:2px 0 4px;color:#F4C0D1;font:12px/1.45 sans-serif;}
-.gas-sepbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;background:#232323;border:1px solid #3a3a3a;border-radius:5px;padding:4px 8px;margin:3px 0;font:12px sans-serif;color:#ddd;}
-.gas-sepbar select{background:#2a2a2a;color:#ddd;border:1px solid #555;border-radius:3px;}
+.gas-sepbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;background:#062b2a;border:1px solid #23857e;border-radius:5px;padding:4px 8px;margin:3px 0;font:12px sans-serif;color:#e6fffb;}
+.gas-sepbar select{background:#0b3a38;color:#e6fffb;border:1px solid #23857e;border-radius:3px;}
 .gas-sepbar label{white-space:nowrap;cursor:pointer;}
-.gas-seg{display:inline-flex;border:1px solid #4a4a4a;border-radius:4px;overflow:hidden;}
-.gas-seg span{padding:2px 8px;cursor:pointer;color:#bbb;white-space:nowrap;}
+.gas-seg{display:inline-flex;border:1px solid #23857e;border-radius:4px;overflow:hidden;}
+.gas-seg span{padding:2px 8px;cursor:pointer;color:#e6fffb;white-space:nowrap;}
 .gas-seg span.on{background:#72243E;color:#fff;}
-.gas-bar{flex:1;height:5px;background:#1a1a1a;border-radius:3px;overflow:hidden;}
+.gas-bar{flex:1;height:5px;background:#0a3331;border-radius:3px;overflow:hidden;}
 .gas-bar div{height:5px;width:0;background:#D4537E;}
 .gas-bar.busy div{width:35%;animation:gasbusy 1.2s ease-in-out infinite;}
 @keyframes gasbusy{0%{margin-left:-35%}100%{margin-left:100%}}
@@ -100,33 +101,33 @@ const CSS = `
 .gas-mini{position:absolute;top:0;left:0;width:64px;height:36px;transform:translateX(-50%);border:1.5px solid #D4537E;border-radius:4px;overflow:hidden;background:#000;}
 .gas-mini canvas{width:100%;height:100%;display:block;}
 .gas-mini .x{position:absolute;right:1px;top:1px;width:13px;height:13px;border-radius:2px;background:rgba(0,0,0,.65);color:#fff;font-size:10px;line-height:13px;text-align:center;cursor:pointer;}
-.gas-msg{color:#999;min-height:13px;}
-.gas-out{color:#bbb;}
-.gas-hd{display:flex;align-items:center;color:#999;padding-bottom:5px;margin-bottom:6px;border-bottom:1px solid #333;}
-.gas-adv{cursor:pointer;color:#bbb;user-select:none;}
+.gas-msg{color:#8cc9c2;min-height:13px;}
+.gas-out{color:#e6fffb;}
+.gas-hd{display:flex;align-items:center;color:#8cc9c2;padding-bottom:5px;margin-bottom:6px;border-bottom:1px solid #23857e;}
+.gas-adv{cursor:pointer;color:#e6fffb;user-select:none;}
 .gas-ed{outline:none;}
-.gas-ed canvas.ec{width:100%;height:144px;display:block;border-radius:4px;background:#1c1c1c;cursor:crosshair;touch-action:none;}
-.gas-ed canvas.ov{width:100%;height:16px;display:block;margin-top:3px;border-radius:3px;background:#1c1c1c;cursor:grab;touch-action:none;}
+.gas-ed canvas.ec{width:100%;height:144px;display:block;border-radius:4px;background:#021514;cursor:crosshair;touch-action:none;}
+.gas-ed canvas.ov{width:100%;height:16px;display:block;margin-top:3px;border-radius:3px;background:#021514;cursor:grab;touch-action:none;}
 .gas-tb{display:flex;flex-wrap:wrap;gap:4px;align-items:center;margin-bottom:5px;}
-.gas-tb input{background:#1a1a1a;color:#ddd;border:1px solid #444;border-radius:4px;height:20px;width:40px;font:10px sans-serif;padding:0 3px;}
-.gas-tb .lab{color:#888;font-size:10px;}
-.gas-pick{flex:0 0 104px;width:104px;background:#1c1c1c;color:#bbb;border:1px solid #3a3a3a;border-radius:4px;height:24px;font:11px sans-serif;outline:none;}
-.gas-pick option{background:#222;color:#ddd;}
-.gas-by{display:flex;align-items:center;gap:6px;color:#ccc;cursor:pointer;user-select:none;}
+.gas-tb input{background:#021514;color:#e6fffb;border:1px solid #23857e;border-radius:4px;height:20px;width:40px;font:10px sans-serif;padding:0 3px;}
+.gas-tb .lab{color:#8cc9c2;font-size:10px;}
+.gas-pick{flex:0 0 104px;width:104px;background:#021514;color:#e6fffb;border:1px solid #23857e;border-radius:4px;height:24px;font:11px sans-serif;outline:none;}
+.gas-pick option{background:#062b2a;color:#e6fffb;}
+.gas-by{display:flex;align-items:center;gap:6px;color:#e6fffb;cursor:pointer;user-select:none;}
 .gas-by input{accent-color:#D4537E;margin:0;}
 .gas-body{display:flex;flex-direction:column;gap:6px;}
 .gas-body > *{flex-shrink:0;}
 .gas-body.off{opacity:.3;pointer-events:none;filter:grayscale(1);}
-.gas-trfull{max-height:54px;overflow-y:auto;color:#bbb;margin:4px 0;padding:3px 5px;background:#1a1a1a;border-radius:4px;user-select:text;}
+.gas-trfull{max-height:54px;overflow-y:auto;color:#e6fffb;margin:4px 0;padding:3px 5px;background:#021514;border-radius:4px;user-select:text;}
 .gas-trlist{max-height:112px;overflow-y:auto;}
-.gas-trc{display:flex;gap:6px;padding:2px 4px;border-radius:3px;cursor:pointer;color:#ccc;}
-.gas-trc:hover{background:#2c2c2c;}
+.gas-trc{display:flex;gap:6px;padding:2px 4px;border-radius:3px;cursor:pointer;color:#e6fffb;}
+.gas-trc:hover{background:#0b3a38;}
 .gas-trc.on{background:#4b1528;color:#fff;}
 .gas-trc b{flex:0 0 16px;font-weight:400;color:#ED93B1;text-align:right;}
 .gas input[type=number]::-webkit-inner-spin-button,.gas input[type=number]::-webkit-outer-spin-button{-webkit-appearance:none;margin:0;}
 .gas input[type=number]{-moz-appearance:textfield;}
 .gas-spin{display:inline-flex;flex-direction:column;gap:1px;user-select:none;}
-.gas-spin span{display:block;width:16px;height:9px;line-height:9px;font-size:7px;text-align:center;color:#bbb;background:#2c2c2c;border-radius:2px;cursor:pointer;font-family:sans-serif;}
+.gas-spin span{display:block;width:16px;height:9px;line-height:9px;font-size:7px;text-align:center;color:#e6fffb;background:#0b3a38;border-radius:2px;cursor:pointer;font-family:sans-serif;}
 .gas-spin span:hover{color:#fff;background:#72243E;}
 .gas-dd{position:relative;flex:0 0 120px;width:120px;}
 .gas-dd.full{flex:0 0 auto;width:100%;}
@@ -136,29 +137,29 @@ const CSS = `
 .gas-dd.trk{position:static;width:100%;flex:none;display:block;}
 .gas-dd.trk .gas-dd-pop{position:static;width:auto;max-width:none;margin-top:4px;box-shadow:none;}
 .gas-file .nm:hover{color:#ED93B1;}
-.gas-dd-b{width:100%;height:24px;background:#1c1c1c;color:#bbb;border:1px solid #3a3a3a;border-radius:4px;font:11px sans-serif;text-align:left;padding:0 6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer;}
-.gas-dd-pop{position:absolute;right:0;top:26px;z-index:20;width:300px;max-width:300px;background:#1d1d1d;border:1px solid #D4537E;border-radius:6px;padding:5px;flex-direction:column;gap:4px;box-shadow:0 6px 18px #000a;}
+.gas-dd-b{width:100%;height:24px;background:#021514;color:#e6fffb;border:1px solid #23857e;border-radius:4px;font:11px sans-serif;text-align:left;padding:0 6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer;}
+.gas-dd-pop{position:absolute;right:0;top:26px;z-index:20;width:300px;max-width:300px;background:#062b2a;border:1px solid #D4537E;border-radius:6px;padding:5px;flex-direction:column;gap:4px;box-shadow:0 6px 18px #000a;}
 .gas-dd.full .gas-dd-pop{left:0;right:auto;width:100%;}
-.gas-dd-pop input{background:#111;color:#ddd;border:1px solid #555;border-radius:4px;height:24px;font:12px sans-serif;padding:0 6px;outline:none;}
+.gas-dd-pop input{background:#021514;color:#e6fffb;border:1px solid #23857e;border-radius:4px;height:24px;font:12px sans-serif;padding:0 6px;outline:none;}
 .gas-dd-list{max-height:220px;overflow-y:auto;}
-.gas-dd-i{display:flex;align-items:center;gap:6px;padding:3px 6px;border-radius:3px;cursor:pointer;color:#ddd;}
+.gas-dd-i{display:flex;align-items:center;gap:6px;padding:3px 6px;border-radius:3px;cursor:pointer;color:#e6fffb;}
 .gas-dd-i .n{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
-.gas-dd-i .d{flex:0 0 auto;color:#888;font-size:10px;font-variant-numeric:tabular-nums;}
+.gas-dd-i .d{flex:0 0 auto;color:#8cc9c2;font-size:10px;font-variant-numeric:tabular-nums;}
 .gas-dd-i .l{flex:0 0 auto;height:16px;line-height:16px;padding:0 6px;border-radius:3px;background:#72243E;color:#fff;font-size:10px;}
 .gas-dd-i .l:hover{background:#993556;}
-.gas-dd-i .p{flex:0 0 18px;height:16px;line-height:16px;text-align:center;border-radius:3px;background:#2c2c2c;color:#bbb;font-size:9px;}
-.gas-dd-i .p:hover{background:#5DCAA5;color:#04342C;}
+.gas-dd-i .p{flex:0 0 18px;height:16px;line-height:16px;text-align:center;border-radius:3px;background:#0b3a38;color:#e6fffb;font-size:9px;}
+.gas-dd-i .p:hover{background:#4fe3d2;color:#000;}
 .gas-dd-i:hover{background:#72243E;}
 .gas-dd-i.on{color:#ED93B1;}
-.gas-dd-more{color:#888;font-size:10px;padding:0 4px;}
-.gas-sep{width:1px;height:18px;background:#444;margin:0 1px;}
-.gas-b.t.on,.gas-b.tg.on{border-color:#5DCAA5;color:#9FE1CB;}
+.gas-dd-more{color:#8cc9c2;font-size:10px;padding:0 4px;}
+.gas-sep{width:1px;height:18px;background:#23857e;margin:0 1px;}
+.gas-b.t.on,.gas-b.tg.on{border-color:#4fe3d2;color:#a8fff3;}
 .gas-edb{display:flex;gap:8px;align-items:flex-start;}
 .gas-edl{flex:1;min-width:0;}
-.gas-side{flex:0 0 192px;width:192px;background:#1a1a1a;border:1px solid #333;border-radius:6px;padding:7px;flex-direction:column;gap:6px;}
+.gas-side{flex:0 0 192px;width:192px;background:#021514;border:1px solid #23857e;border-radius:6px;padding:7px;flex-direction:column;gap:6px;}
 .gas-side .gas-hd{margin-bottom:0;}
 .gas-b.sp{display:inline-flex;align-items:center;gap:3px;}
-.gas-tb .gas-b.sp input{width:46px;height:16px;background:#1a1a1a;border:1px solid #555;text-align:right;}
+.gas-tb .gas-b.sp input{width:46px;height:16px;background:#021514;border:1px solid #23857e;text-align:right;}
 
 /* ComfyUI light theme: light panels and dark text, like the other Geiru nodes. The waveform and editor stay dark. */
 .geiru-light .gas{color:#2a2427;}
@@ -191,6 +192,11 @@ const CSS = `
 .geiru-light .gas-trc.on{background:#c2407a;color:#fff;}.geiru-light .gas-trc.on b{color:#fff;}
 .geiru-light .gas-trc b{color:#b0346b;}
 .geiru-light .gas-sep{background:#d9b7c5;}
+.gas input[type=checkbox]{appearance:none;-webkit-appearance:none;flex:0 0 auto;width:14px;height:14px;margin:0;vertical-align:middle;border:1px solid #23857e;border-radius:4px;background:#021514 center/12px no-repeat;cursor:pointer;}
+.gas input[type=checkbox]:hover{border-color:#4fe3d2;}
+.gas input[type=checkbox]:checked{background-color:#D4537E;border-color:#D4537E;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 6.2l2.4 2.4 4.6-5'/%3E%3C/svg%3E");}
+.geiru-light .gas-w span:not(.gas-pm),.geiru-light .gas-info .k{color:#6f666a;}
+.geiru-light .gas input[type=checkbox]:not(:checked){background-color:#fff;border-color:#d9b7c5;}
 `;
 
 let cssOnce = false;
@@ -630,7 +636,7 @@ function build(node) {
     box.addEventListener("dragleave", (e) => { e.stopPropagation(); box.classList.remove("drag"); });
     return { box, nm, du, play, x };
   };
-  const mainFile = fileRow("♪", "#5DCAA5");
+  const mainFile = fileRow("♪", "#4fe3d2");
   g.offs = [];                                     // things to undo when the node is removed, so nothing keeps it (and its audio) alive
   const pickIn = makePicker("input audio", "Pick an audio or video file from ComfyUI's input folder. Type to search."); pickIn.el.classList.add("inrow"); g.offs.push(pickIn.dispose);
   pickIn.selectMode = true;
@@ -680,9 +686,9 @@ function build(node) {
   const inVae = el("select"); inVae.style.width = "230px";
   for (const o of W(node, "audio_vae")?.options?.values || ["none"]) { const op = el("option", null, o); op.value = o; inVae.append(op); }
   inVae.onchange = () => { const w = W(node, "audio_vae"); if (w) w.value = inVae.value; node.setDirtyCanvas?.(true, true); };
-  const secLabel = el("span", null, ""); secLabel.style.color = "#999";
+  const secLabel = el("span", null, ""); secLabel.className = "gas-dim";
   const secWrap = el("span"); secWrap.style.cssText = "display:flex;align-items:center;gap:4px;"; inSec.style.width = "50px"; secWrap.append(inSec, secLabel, secPm);
-  const nLabel = el("span"); nLabel.style.color = "#ddd";
+  const nLabel = el("span"); nLabel.style.color = "inherit";
   const nWrap = el("span"); nWrap.style.cssText = "display:flex;align-items:center;gap:4px;"; inN.style.width = "40px"; nWrap.append(nLabel, inN);
   inOv.style.width = "50px"; inOv.type = "text"; inOv.inputMode = "numeric";
   const ovPm = pmPair((d) => {                     // overlap steps through the H3 sizes: 0, 5, 22, 39, 56...
@@ -742,7 +748,7 @@ function build(node) {
   // long audio: transcribe the full audio in pieces cut at the quiet spots
   const CHUNK_OVER = 180;
   const trChunk = el("input"); trChunk.type = "checkbox"; trChunk.checked = !!vcState(node).whisper_chunk;
-  const trOpt = el("label", "gas-row"); trOpt.style.cssText = "gap:6px;color:#aaa;font-size:11px;cursor:pointer;";
+  const trOpt = el("label", "gas-row"); trOpt.style.cssText = "gap:6px;color:inherit;font-size:11px;cursor:pointer;";
   trOpt.title = "Transcribe the full audio in pieces of up to 28 seconds, cut at its quiet spots so no word is cut, then put the pieces back together with their times. Steadier and better timed on long audio. Each clip still gets its own transcript either way.";
   trOpt.append(trChunk, el("span", null, "Chunk transcript at silence"), el("span", "gas-dim", "· recommended when the audio is longer than 3 minutes"));
   trChunk.onchange = () => setVc(node, { whisper_chunk: trChunk.checked }); g.trChunk = trChunk;
@@ -811,7 +817,7 @@ function build(node) {
   api.fetchApi(ROUTE + "/transcribe_status").then((r) => r.json()).then((r) => { if (r.running) followTr(); }).catch(() => { });   // one was already going (the page was refreshed)
   const mainView = el("div", "gas-col"); mainView.style.gap = "6px";
   const fileLine = el("div", "gas-row"); fileLine.style.position = "relative"; fileLine.append(mainFile.box, bLoadPick, pickIn.el); g.bLoadPick = bLoadPick;
-  const trOpts = el("div", "gas-row"); trOpts.style.cssText = "gap:14px;flex-wrap:wrap;"; trOpts.append(trOpt, trVocL); trVocL.style.cssText = "display:flex;gap:6px;align-items:center;color:#aaa;font-size:11px;cursor:pointer;";
+  const trOpts = el("div", "gas-row"); trOpts.style.cssText = "gap:14px;flex-wrap:wrap;"; trOpts.append(trOpt, trVocL); trVocL.style.cssText = "display:flex;gap:6px;align-items:center;color:inherit;font-size:11px;cursor:pointer;";
   mainView.append(vaeRow, grid, mainBtns, trOpts, sessRow, fileLine);
 
   // --- edit view: toolbar, tracks, voice changer sidebar
@@ -1843,7 +1849,7 @@ function syncInputs(node) {
   g.inOv.title = oIn ? "Set by the context_overlap input. The wired number arrives when you press Run, so this shows the last run's value." : "";
   const fr = clipFrames(s.clip_seconds), m3 = fr % 3 === 0;          // multiples of 3 (192, 243, 294...) show green
   g.secLabel.textContent = fr + "f" + (fIn ? " · from input" : "");
-  g.secLabel.style.color = m3 ? "#5DCAA5" : "#999"; g.inSec.style.color = m3 ? "#5DCAA5" : "";
+  g.secLabel.style.color = m3 ? "#6dff8f" : ""; g.inSec.style.color = m3 ? "#6dff8f" : "";
   g.secLabel.title = m3 ? fr + " frames: a multiple of 3, a good length." : "";
   g.nLabel.textContent = g.clips.length ? String(g.clips.length) : "–";
   const v = vcState(node);
@@ -1991,18 +1997,18 @@ function paint(node) {
   const cv = g.cv, c = cv.getContext("2d"), Wd = cv.width, H = cv.height, T = span(g), px = (t) => t / T * Wd;
   c.clearRect(0, 0, Wd, H);
   if (g.buf) {
-    c.fillStyle = "#151515"; c.fillRect(0, 2, Wd, 138); c.fillStyle = "#2a2a2a"; c.fillRect(0, 70, Wd, 1);
-    drawWave(c, g.buf, 0, dur, 0, px(dur), 4, 134, "#8a8a8a");
-    if (px(dur) < Wd) { c.fillStyle = "#333"; c.fillRect(px(dur), 4, Wd - px(dur), 134); }
+    c.fillStyle = "#021514"; c.fillRect(0, 2, Wd, 138); c.fillStyle = "#0f4a46"; c.fillRect(0, 70, Wd, 1);
+    drawWave(c, g.buf, 0, dur, 0, px(dur), 4, 134, "#8ff0e2");
+    if (px(dur) < Wd) { c.fillStyle = "#0a3331"; c.fillRect(px(dur), 4, Wd - px(dur), 134); }
     if (g.tr?.chunks?.length) {                 // captions: each phrase sits where it is spoken (after Transcribe)
       c.font = "17px sans-serif"; c.textBaseline = "alphabetic";
       const ch = caps(g);
       ch.forEach((k, i) => {
         const x0 = px(k[0]), x1 = i + 1 < ch.length ? px(ch[i + 1][0]) : Math.max(px(k[1] ?? dur), x0 + 60), room = x1 - x0 - 8;
-        c.fillStyle = "#5DCAA5"; c.fillRect(x0, 118, 1.5, 20);
+        c.fillStyle = "#4fe3d2"; c.fillRect(x0, 118, 1.5, 20);
         if (room < 14) return;
         let t = k[2]; if (c.measureText(t).width > room) { while (t.length > 1 && c.measureText(t + "…").width > room) t = t.slice(0, -1); t += "…"; }
-        const w = c.measureText(t).width; c.fillStyle = "rgba(0,0,0,.6)"; c.fillRect(x0 + 2, 119, w + 6, 20); c.fillStyle = "#E1F5EE"; c.fillText(t, x0 + 5, 134);
+        const w = c.measureText(t).width; c.fillStyle = "rgba(0,0,0,.78)"; c.fillRect(x0 + 2, 119, w + 6, 20); c.fillStyle = "#fff"; c.fillText(t, x0 + 5, 134);
       });
     }
     c.fillStyle = "#D4537E";                    // unlocked stretches: a thin pink line under the waveform
@@ -2015,7 +2021,7 @@ function paint(node) {
       const t = w > 150 ? "🔓 re-made" : w > 34 ? "🔓" : "";
       if (t) { const tw = c.measureText(t).width; c.fillStyle = "rgba(0,0,0,.55)"; c.fillRect(x0 + 4, 7, tw + 8, 22); c.fillStyle = "#F4C0D1"; c.fillText(t, x0 + 8, 24); }
     }
-  } else { c.fillStyle = "#777"; c.font = "22px sans-serif"; c.fillText("Load or record audio to see it here", 12, 38); }
+  } else { c.fillStyle = "#5a9e97"; c.font = "22px sans-serif"; c.fillText("Load or record audio to see it here", 12, 38); }
   g.clips.forEach((cl, i) => {
     const y = 148 + (i % 2) * 44, x0 = px(cl.s) + 2, w = Math.max(6, px(cl.e) - px(cl.s) - 4), on = i === g.playing, cur = i === g.shot - 1;
     c.fillStyle = on ? "#D4537E" : "rgba(0,0,0,0)"; c.strokeStyle = cur ? "#fff" : "#D4537E"; c.lineWidth = cur ? 4 : 2.5;
@@ -2024,7 +2030,7 @@ function paint(node) {
     c.fillText(`${i + 1}${cl.pad > 0.01 ? " · pad" : ""}${cur ? " · shot" : ""}`, x0 + 8, y + 25);
   });
   c.fillStyle = "#fff"; c.fillRect(px(g.ph) - 1.5, 0, 3, 240);
-  c.fillStyle = "#888"; c.font = "18px sans-serif";
+  c.fillStyle = "#5a9e97"; c.font = "18px sans-serif";
   const stp = T > 120 ? 30 : T > 40 ? 10 : 5;
   for (let t = 0; t <= T; t += stp) c.fillText(t + "s", Math.min(px(t) + 2, Wd - 40), 268);
   if (g.tr?.chunks?.length && (g.playing >= 0 || g.mdrag)) { const k = caps(g).find((q) => g.ph >= q[0] && g.ph < (q[1] ?? q[0] + 3)); if (k) g.now.textContent = "“" + k[2] + "”"; }
@@ -2199,7 +2205,7 @@ app.registerExtension({
     const onCreated = nodeType.prototype.onNodeCreated;
     nodeType.prototype.onNodeCreated = function () {
       const r = onCreated?.apply(this, arguments);
-      this.color = TITLE_PINK; this.bgcolor = BODY_PINK;
+      this.color = TITLE_PINK; this.bgcolor = BODY_TEAL;
       themeSplitter(this);
       const node = this, timer = setInterval(() => { if (node.graph) themeSplitter(node); }, 700);
       const removed = this.onRemoved;
