@@ -37,6 +37,9 @@ FPS = 24
 WHO = "Geiru Video Splitter"
 ROUTE = "/geiru_video"
 SUBFOLDER = "geiru_video"                 # uploads live in input/geiru_video/
+PREVIEW_DIR = "geiru_video/previews"      # small copies of the videos, only for the node's own viewer (safe to delete)
+PREVIEW_SIDE = 360                        # their short side, in pixels
+PREVIEW_KEEP = 40                         # the oldest ones past this many are deleted
 SESS_DIR = "geiru_video/sessions"         # saved edits (Save edit / Load edit)
 CLIPS_DIR = "prepped_video"               # output/prepped_video/<split_name>/: Split and save
 EXPORT_DIR = "geiru_video_exports"        # output/geiru_video_exports/: Export, Export base video, Save mask preview
@@ -949,6 +952,184 @@ def describe(annotated):
             "duration": float(info["duration"]), "fps": float(info.get("fps") or FPS), "has_audio": bool(info.get("has_audio"))}
 
 
+# ---------------------------------------------------------------- the small preview copy
+# The node's own viewer is small, so it plays a small copy of the video instead of the full file (the Edit screen
+# still opens the full one). The copy keeps every frame at its own time, so the playhead and masks line up. It has a
+# full picture twice a second, so scrubbing is quick. Nothing sent to the model is read from it.
+_pv_lock = threading.Lock()               # guards the two below
+_pv_busy, _pv_failed = {}, set()          # key -> how far (0..1); keys that couldn't be made: the full video is used
+_pv_turn = threading.Lock()               # one copy is made at a time
+
+
+def make_preview(src, dst, progress=lambda f: None):
+    """Write the small copy of `src`. Returns False when the video is already small (or HDR, whose colours a plain
+    copy would get wrong): the original is used then."""
+    import av
+    tmp = dst + f".{os.getpid()}.part.mp4"
+    try:
+        with av.open(src) as c:
+            if not c.streams.video:
+                return False
+            s = c.streams.video[0]
+            s.thread_type = "AUTO"
+            sar = float(s.sample_aspect_ratio or s.codec_context.sample_aspect_ratio or 1) or 1.0
+            total = float(c.duration or 0) / 1e6
+            sound = c.streams.audio[0] if c.streams.audio else None
+            first = None                                       # times count from the start of the file, as in the browser
+            t_first = float(c.start_time or 0) / 1e6
+            with av.open(tmp, "w", options={"movflags": "+faststart"}) as o:
+                vs = ast = rs = None
+                last, n_audio, told = -1, 0, 0.0
+                for pkt in c.demux([x for x in (s, sound) if x is not None]):
+                    try:
+                        frames = pkt.decode()
+                    except av.error.InvalidDataError:          # a damaged frame: skip it, like a player does
+                        continue
+                    for fr in frames:
+                        if fr.pts is None:
+                            continue
+                        t = max(0.0, float(fr.pts * fr.time_base) - t_first)
+                        if isinstance(fr, av.VideoFrame):
+                            if first is None:
+                                first = t
+                                if int(getattr(fr, "color_trc", 0) or 0) in (16, 18):
+                                    return False
+                                w0, h0 = fr.width * sar, fr.height
+                                if min(w0, h0) <= PREVIEW_SIDE * 1.2:
+                                    return False
+                                k = PREVIEW_SIDE / min(w0, h0)
+                                w, h = max(2, round(w0 * k / 2) * 2), max(2, round(h0 * k / 2) * 2)
+                                turn = (int(round(float(getattr(fr, "rotation", 0) or 0) / 90.0)) % 4)     # quarter turns, anticlockwise
+                                tw, th = (h, w) if turn % 2 else (w, h)
+                                vs = o.add_stream("libx264", rate=Fraction(s.average_rate or FPS).limit_denominator(1001))
+                                vs.width, vs.height, vs.pix_fmt = tw, th, "yuv420p"
+                                vs.codec_context.time_base = Fraction(1, 90000)
+                                vs.codec_context.thread_count = 4
+                                vs.codec_context.color_primaries = vs.codec_context.color_trc = vs.codec_context.colorspace = 1    # BT.709
+                                vs.codec_context.color_range = 1
+                                gop = max(1, round(float(s.average_rate or FPS) / 2))
+                                vs.options = {"crf": "27", "preset": "veryfast", "g": str(gop), "bf": "0", "tune": "fastdecode"}
+                                if sound is not None:
+                                    ast = o.add_stream("aac", rate=48000)
+                                    ast.layout = "stereo"
+                                    ast.bit_rate = 96000
+                                    rs = av.AudioResampler(format="fltp", layout="stereo", rate=48000)
+                            pts = round(t * 90000)
+                            if pts <= last:
+                                continue
+                            last = pts
+                            cs = int(getattr(fr, "colorspace", 2) or 2)
+                            cs = cs if cs in (1, 5, 6, 9) else (1 if fr.height >= 720 else 5)      # untagged: what browsers assume
+                            fr.colorspace = {1: 1, 5: 5, 6: 5, 9: 9}[cs]
+                            if turn:
+                                arr = np.ascontiguousarray(np.rot90(fr.to_ndarray(format="rgb24", width=w, height=h), turn))
+                                small = av.VideoFrame.from_ndarray(arr, format="rgb24").reformat(format="yuv420p", dst_colorspace=1, dst_color_range=1)
+                            else:
+                                small = fr.reformat(width=w, height=h, format="yuv420p", dst_colorspace=1, dst_color_range=1)
+                            small.pts, small.time_base = pts, Fraction(1, 90000)
+                            small.pict_type = 0
+                            for p in vs.encode(small):
+                                o.mux(p)
+                            if total and t / total - told > 0.02:
+                                told = t / total
+                                progress(min(0.99, told))
+                        elif ast is not None:
+                            if n_audio == 0:
+                                n_audio = round(t * 48000)
+                            fr.pts = None
+                            for a in rs.resample(fr):
+                                a.pts, a.time_base = n_audio, Fraction(1, 48000)
+                                n_audio += a.samples
+                                for p in ast.encode(a):
+                                    o.mux(p)
+                if vs is None:
+                    return False
+                for p in vs.encode():
+                    o.mux(p)
+                if ast is not None:
+                    for p in ast.encode():
+                        o.mux(p)
+        os.replace(tmp, dst)
+        return True
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+
+
+def preview_video(annotated):
+    """The file the node's viewer should play: {"ready": True, "file"}: the small copy, or the video itself when it
+    is small already or can't be copied. {"ready": False} while the copy is being made (in the background)."""
+    stamp = file_stamp(annotated)
+    key = hashlib.sha1(json.dumps([stamp, PREVIEW_SIDE, 1]).encode()).hexdigest()[:20]
+    folder = os.path.join(folder_paths.get_input_directory(), *PREVIEW_DIR.split("/"))
+    path = os.path.join(folder, key + ".mp4")
+    if os.path.isfile(path):
+        try:
+            os.utime(path)                                     # used just now: kept longest
+        except OSError:
+            pass
+        return {"ready": True, "file": f"{PREVIEW_DIR}/{key}.mp4 [input]"}
+    with _pv_lock:
+        if key in _pv_failed:
+            return {"ready": True, "file": annotated}
+        if key in _pv_busy:
+            return {"ready": False, "done": round(_pv_busy[key], 2)}
+        _pv_busy[key] = 0.0
+
+    def work():
+        ok = False
+        try:
+            with _pv_turn:
+                os.makedirs(folder, exist_ok=True)
+                ok = make_preview(stamp[0], path, lambda f: _pv_busy.__setitem__(key, f))
+                old = sorted((os.path.join(folder, f) for f in os.listdir(folder) if f.endswith(".mp4")), key=os.path.getmtime)
+                for f in old[:-PREVIEW_KEEP]:
+                    try:
+                        os.remove(f)
+                    except OSError:                            # playing in a browser right now
+                        pass
+        except Exception as e:
+            print(f"[{WHO}] couldn't make the small preview copy ({e}); the node's viewer plays the full video.")
+        with _pv_lock:
+            if not ok:
+                _pv_failed.add(key)
+            _pv_busy.pop(key, None)
+    threading.Thread(target=work, daemon=True).start()
+    return {"ready": False, "done": 0}
+
+
+def clear_previews(keep=()):
+    """Delete the small preview copies, except those of the videos in `keep` (open on a node right now). Copies are
+    made again when a video is next loaded. Only this folder is touched: no video, mask, saved edit or clip."""
+    folder = os.path.join(folder_paths.get_input_directory(), *PREVIEW_DIR.split("/"))
+    held, n, size, left = set(), 0, 0, 0
+    for f in keep:
+        try:
+            held.add(hashlib.sha1(json.dumps([file_stamp(f), PREVIEW_SIDE, 1]).encode()).hexdigest()[:20] + ".mp4")
+        except Exception:                                      # that video is gone: nothing to keep for it
+            pass
+    with _pv_lock:
+        making = bool(_pv_busy)
+        _pv_failed.clear()
+    for f in (os.listdir(folder) if os.path.isdir(folder) else []):
+        p = os.path.join(folder, f)
+        if not f.endswith(".mp4") or not os.path.isfile(p) or (making and f.endswith(".part.mp4")):
+            continue
+        if f in held:
+            left += 1
+            continue
+        try:
+            b = os.path.getsize(p)
+            os.remove(p)
+            n, size = n + 1, size + b
+        except OSError:                                        # being read right now
+            left += 1
+    return {"ok": True, "removed": n, "mb": round(size / 1e6, 1), "kept": left}
+
+
 def list_videos():
     base = folder_paths.get_input_directory()
     out = []
@@ -995,6 +1176,8 @@ try:
 
     routes.get(ROUTE + "/mask_frame")(_mask_frame)
     routes.post(ROUTE + "/describe")(_json(lambda b: {"ok": True, "item": describe(str(b.get("file") or ""))}))
+    routes.post(ROUTE + "/preview")(_json(lambda b: {"ok": True, **preview_video(str(b.get("file") or ""))}))
+    routes.post(ROUTE + "/clear_previews")(_json(lambda b: clear_previews([str(f) for f in (b.get("keep") or [])])))
     routes.get(ROUTE + "/videos")(_json(lambda b: {"ok": True, "files": list_videos()}))
     routes.post(ROUTE + "/layout")(_json(lambda b: (lambda st: (lambda t: {
         "ok": True, "kept": [t[0], t[1]], "size": out_size(st, None, b.get("size_limit") != "as set in Edit"),

@@ -1002,13 +1002,16 @@ class TrimModal {
     if (this.raf) cancelAnimationFrame(this.raf);
     window.removeEventListener("keydown", this.onKey, true);
     window.removeEventListener("mouseup", this.onHistUp);
-    HOOKS.onClose?.();
     try { this.media?.pause?.(); } catch (e) {}
     this.overlay.remove();
     // let go of the video, so the browser frees what it had loaded and decoded of it
     this.edgesDrop();
     try { if (this.media) { this.media.removeAttribute("src"); this.media.load?.(); } } catch (e) {}
     this.peaks = null;
+    // and of the mask pictures and drawing areas
+    for (const k of ["tmp", "tmp2", "acc", "tmpHover", "decor"]) { const c = this.masker?.[k]; if (c?.getContext) c.width = c.height = 0; }
+    dropMaskPictures();
+    HOOKS.onClose?.();
   }
 
   /** Write the edits to the item. `keepOpen` stays in the editor (mask
@@ -2338,15 +2341,15 @@ function setOverlay(on) {
   for (const n of allNodes()) (n._gvePanels || []).forEach((p) => p.render());
 }
 
-const spriteCache = new Map();
+const spriteCache = new Map(), spriteUsed = new Map();
 /* The sprites keep at most 300 frames, so a long mask keeps only every Nth one. While the video plays, the preview
  * uses the nearest kept frame. When it stops on a frame, the exact frame is fetched from ComfyUI and drawn instead
  * (asked for after the picture has stayed on that frame for a moment, so scrubbing doesn't send a flood). */
 const EMPTY = { empty: true };
 const exactCache = new Map(), exactTimers = new Map();
-function exactFrame(file, frame, redraw) {
+function exactFrame(file, frame, redraw, width = 640) {
   if (!file || !Number.isFinite(frame) || frame < 0) return null;
-  const key = `${file}|${frame}`, have = exactCache.get(key);
+  const key = `${width}|${file}|${frame}`, have = exactCache.get(key);
   if (have) return have.pic || null;                    // a picture, EMPTY (nothing on that frame), or still coming
   clearTimeout(exactTimers.get(file));
   exactTimers.set(file, setTimeout(async () => {
@@ -2360,7 +2363,7 @@ function exactFrame(file, frame, redraw) {
       exactCache.delete(k0);
     }
     try {
-      const r = await fetch(api.apiURL(`${ROUTE}/mask_frame?file=${encodeURIComponent(file)}&frame=${frame}&w=640`));
+      const r = await fetch(api.apiURL(`${ROUTE}/mask_frame?file=${encodeURIComponent(file)}&frame=${frame}&w=${width}`));
       if (r.status === 204) rec.pic = EMPTY;
       else if (r.ok) rec.pic = await createImageBitmap(await r.blob());
       else exactCache.delete(key);
@@ -2379,11 +2382,45 @@ function nearestTile(sprite, f) {
 function spriteImage(file) {
   let img = spriteCache.get(file);
   if (!img) { img = new Image(); img.src = viewURL(file); }
-  // only the last two are kept (each is a big picture once the browser opens it); an overlay that is still
-  // showing an older one holds on to it by itself until it is taken down
-  spriteCache.delete(file); spriteCache.set(file, img);
-  while (spriteCache.size > 2) spriteCache.delete(spriteCache.keys().next().value);
+  // each is a big picture once the browser opens it, so only the last two are kept, plus any others drawn in the
+  // last few seconds (three layers on one frame need all three, or they would be made again on every draw)
+  const now = performance.now();
+  spriteCache.delete(file); spriteCache.set(file, img); spriteUsed.set(file, now);
+  if (spriteCache.size > 2) for (const k of [...spriteCache.keys()].slice(0, -2)) {
+    if (now - (spriteUsed.get(k) || 0) > 5000) { spriteCache.delete(k); spriteUsed.delete(k); }
+  }
   return img;
+}
+
+/** The editor closed: let go of its mask pictures. The node's own viewer has its own, smaller ones. */
+function dropMaskPictures() {
+  spriteCache.clear(); spriteUsed.clear();
+  for (const t of exactTimers.values()) clearTimeout(t);
+  exactTimers.clear();
+  for (const [k, rec] of [...exactCache]) if (k.startsWith("640|")) { try { rec.pic?.close?.(); } catch { /* not a bitmap */ } exactCache.delete(k); }
+}
+
+/** A sprite at half size, for the node's small viewer: a quarter of the memory. {im, k} once it is in, else null. */
+function halfSprite(held, file, redraw) {
+  let rec = held.get(file);
+  if (!rec) {
+    held.set(file, rec = { im: null, k: 0.5 });
+    (async () => {
+      for (let i = 0; i < 4 && held.get(file) === rec; i++) {
+        try {
+          const r = await fetch(viewURL(file)); if (r.status === 404) return; if (!r.ok) throw 0;
+          let bmp = await createImageBitmap(await r.blob());
+          const w = Math.max(1, Math.round(bmp.width / 2)), h = Math.max(1, Math.round(bmp.height / 2));
+          const c = document.createElement("canvas"); c.width = w; c.height = h;
+          const x = c.getContext("2d", { willReadFrequently: false }); x.imageSmoothingQuality = "medium"; x.drawImage(bmp, 0, 0, w, h);
+          bmp.close(); bmp = null;
+          if (held.get(file) !== rec) { c.width = c.height = 0; return; }     // taken down meanwhile
+          rec.im = c; redraw(); return;
+        } catch { await new Promise((res) => setTimeout(res, 1500 * (i + 1))); }      // the page is still busy starting up
+      }
+    })();
+  }
+  return rec.im ? rec : null;
 }
 
 /** Draw a clip's saved mask over `video` for the frame on screen, from the
@@ -2401,11 +2438,25 @@ function spriteImage(file) {
  *
  *  `paint(ctx, t, dx, dy, dw, dh)` draws the mask for time t in white instead
  *  of a sprite (mask mode's layers, which cover the whole clip). */
-function maskOverlay(video, box, sprite, fit, { append = false, onMissing = null, look = {}, paint = null } = {}) {
+function maskOverlay(video, box, sprite, fit, { append = false, onMissing = null, look = {}, paint = null, small = false } = {}) {
   const canvas = el("canvas", { class: "gve-mkoverlay" });
   if (append) box.append(canvas); else box.prepend(canvas);
-  const img = paint ? null : spriteImage(sprite.file);
-  const work = document.createElement("canvas"), base = document.createElement("canvas");
+  const img = paint || small ? null : spriteImage(sprite.file);
+  const held = new Map();                                 // small: this overlay's own half-size sprites
+  const picture = (file, im = null) => {
+    if (small) return halfSprite(held, file, () => draw());
+    im = im || spriteImage(file);
+    return im.complete && im.naturalWidth ? { im, k: 1 } : null;
+  };
+  const work = document.createElement("canvas"), base = document.createElement("canvas"), tint = document.createElement("canvas");
+  // a cleared drawing area of w x h: the same canvas each time (a new one per frame filled the browser's memory)
+  const fresh = (c, w, h) => {
+    const x = c.getContext("2d");
+    if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+    x.globalCompositeOperation = "source-over"; x.globalAlpha = 1; x.imageSmoothingEnabled = true;
+    x.clearRect(0, 0, w, h);
+    return x;
+  };
   let raf = null, on = true;
   const draw = () => {
     const r = box.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
@@ -2413,7 +2464,8 @@ function maskOverlay(video, box, sprite, fit, { append = false, onMissing = null
     if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H; }
     const ctx = canvas.getContext("2d");
     ctx.clearRect(0, 0, W, H);
-    if (!on || (img && (!img.complete || !img.naturalWidth))) return;
+    const main = paint ? null : picture(sprite.file, img);
+    if (!on || (!paint && !main)) return;
     const f = paint ? 0 : Math.round((video.currentTime || 0) * TRIM_FPS) - (sprite.start || 0);
     const i = paint ? 0 : nearestTile(sprite, f);
     let dx = 0, dy = 0, dw = W, dh = H;
@@ -2423,16 +2475,15 @@ function maskOverlay(video, box, sprite, fit, { append = false, onMissing = null
       dw = vw * k; dh = vh * k; dx = (W - dw) / 2; dy = (H - dh) / 2;
     }
     // stopped on a frame: the exact frame, once it has come in
-    const exact = !paint && video.paused && sprite.src ? exactFrame(sprite.src, f + (sprite.start || 0), draw) : null;
+    const exact = !paint && video.paused && sprite.src ? exactFrame(sprite.src, f + (sprite.start || 0), draw, small ? 320 : 640) : null;
     const covered = paint || (i >= 0 && exact !== EMPTY);
     if (covered) {
-      work.width = W; work.height = H;
-      const w = work.getContext("2d");
-      base.width = W; base.height = H;
+      const w = fresh(work, W, H);
+      fresh(base, W, H);
       if (paint) paint(base.getContext("2d"), video.currentTime || 0, dx, dy, dw, dh, { grown: false });
       else if (exact) base.getContext("2d").drawImage(exact, dx, dy, dw, dh);
-      else base.getContext("2d").drawImage(img, (i % sprite.cols) * sprite.tw, Math.floor(i / sprite.cols) * sprite.th,
-        sprite.tw, sprite.th, dx, dy, dw, dh);
+      else base.getContext("2d").drawImage(main.im, (i % sprite.cols) * sprite.tw * main.k, Math.floor(i / sprite.cols) * sprite.th * main.k,
+        sprite.tw * main.k, sprite.th * main.k, dx, dy, dw, dh);
       // grow: the mask stamped around a ring of offsets is its dilation
       const g = look.grow && look.frameW ? look.grow * dw / look.frameW : 0;
       const rings = g >= 1 ? [g, g / 2] : [];
@@ -2469,9 +2520,7 @@ function maskOverlay(video, box, sprite, fit, { append = false, onMissing = null
       ctx.fillRect(0, 0, W, H);
       ctx.globalCompositeOperation = "source-over";
       if (two) {
-        const tint = document.createElement("canvas");
-        tint.width = W; tint.height = H;
-        const tc = tint.getContext("2d");
+        const tc = fresh(tint, W, H);
         tc.drawImage(base, 0, 0);
         tc.globalCompositeOperation = "source-in";
         tc.fillStyle = "rgba(226, 75, 74, 0.6)";
@@ -2495,16 +2544,14 @@ function maskOverlay(video, box, sprite, fit, { append = false, onMissing = null
     // what only the masked video gets, in its own fill colour
     look.fills?.(ctx, video.currentTime || 0, dx, dy, dw, dh);
     for (const x of look.extras || []) {
-      const im = spriteImage(x.sprite.file);
-      if (!im.complete || !im.naturalWidth) { im.addEventListener("load", draw, { once: true }); continue; }
+      const pic = picture(x.sprite.file);
+      if (!pic) { if (!small) spriteImage(x.sprite.file).addEventListener("load", draw, { once: true }); continue; }
       const xf = Math.round((video.currentTime || 0) * TRIM_FPS) - (x.sprite.start || 0), xi = nearestTile(x.sprite, xf);
-      const xe = video.paused && x.src ? exactFrame(x.src, xf + (x.sprite.start || 0), draw) : null;
+      const xe = video.paused && x.src ? exactFrame(x.src, xf + (x.sprite.start || 0), draw, small ? 320 : 640) : null;
       if (xi < 0 || xe === EMPTY) continue;
-      const tint = document.createElement("canvas");
-      tint.width = W; tint.height = H;
-      const tc = tint.getContext("2d");
+      const tc = fresh(tint, W, H);
       if (xe) tc.drawImage(xe, dx, dy, dw, dh);
-      else tc.drawImage(im, (xi % x.sprite.cols) * x.sprite.tw, Math.floor(xi / x.sprite.cols) * x.sprite.th, x.sprite.tw, x.sprite.th, dx, dy, dw, dh);
+      else tc.drawImage(pic.im, (xi % x.sprite.cols) * x.sprite.tw * pic.k, Math.floor(xi / x.sprite.cols) * x.sprite.th * pic.k, x.sprite.tw * pic.k, x.sprite.th * pic.k, dx, dy, dw, dh);
       tc.globalCompositeOperation = "source-in";
       tc.fillStyle = x.colour;
       tc.fillRect(0, 0, W, H);
@@ -2524,7 +2571,7 @@ function maskOverlay(video, box, sprite, fit, { append = false, onMissing = null
   const events = ["play", "seeked", "timeupdate", "loadedmetadata"];
   events.forEach((e) => video.addEventListener(e, kick));
   img?.addEventListener("load", draw);
-  if (onMissing) {
+  if (onMissing && img) {
     if (img.complete && !img.naturalWidth && img.src) onMissing();
     else img.addEventListener("error", onMissing, { once: true });
   }
@@ -2534,7 +2581,12 @@ function maskOverlay(video, box, sprite, fit, { append = false, onMissing = null
   return {
     show(v) { on = v; canvas.hidden = !v; draw(); },
     mirror(m) { canvas.style.transform = m ? "scaleX(-1)" : ""; },
-    setLook(next) { look = next || {}; draw(); },
+    setLook(next) {
+      look = next || {};
+      const want = new Set([sprite?.file, ...(look.extras || []).map((x) => x.sprite.file)]);
+      for (const [k, rec] of [...held]) if (!want.has(k)) { held.delete(k); if (rec.im) rec.im.width = rec.im.height = 0; }
+      draw();
+    },
     redraw: draw,
     detach() {
       events.forEach((e) => video.removeEventListener(e, kick));
@@ -2542,6 +2594,9 @@ function maskOverlay(video, box, sprite, fit, { append = false, onMissing = null
       ro.disconnect();
       if (raf) cancelAnimationFrame(raf);
       canvas.remove();
+      for (const rec of held.values()) if (rec.im) rec.im.width = rec.im.height = 0;     // freed now, not whenever the browser gets to it
+      held.clear();
+      for (const c of [canvas, work, base, tint]) c.width = c.height = 0;
     },
   };
 }
@@ -3971,7 +4026,7 @@ this.fillIn = el("input", { type: "checkbox", checked: this.fillHoles,
         }
       } else {
         const tmp = this.tmpHover || (this.tmpHover = document.createElement("canvas"));
-        tmp.width = W; tmp.height = H;
+        if (tmp.width !== W || tmp.height !== H) { tmp.width = W; tmp.height = H; } else tmp.getContext("2d").clearRect(0, 0, W, H);
         if (this.paintLayer(tmp.getContext("2d"), hov, t, 0, 0, W, H)) {
           g.globalAlpha = 0.45; g.drawImage(tmp, 0, 0); g.globalAlpha = 1;
         }

@@ -278,6 +278,49 @@ function toWav(buf) {
   return new Blob([out], { type: "audio/wav" });
 }
 
+// ---- the main screen's light copy of the sound
+// Decoded sound is big (about 23 MB a minute, per copy). Outside the Edit screen the node only draws the waveform and
+// plays it, so the decoded sound is let go: the page keeps the waveform's heights, and the sound itself sits in a wav
+// blob, which the browser stores outside the page. Playing reads just the stretch that is about to be heard.
+const PK = 0.005, LV = 0.02;                       // seconds per height: the drawn waveform, and the loudness captions use
+function lite(buf, edited) {
+  const sr = buf.sampleRate, ch = buf.numberOfChannels;
+  const tops = (secs, chans, st) => {
+    const W = Math.round(sr * secs), n = Math.ceil(buf.length / W), out = new Float32Array(n);
+    for (let c = 0; c < chans; c++) { const d = buf.getChannelData(c); for (let i = 0; i < n; i++) { let m = out[i]; for (let j = i * W, e = Math.min(d.length, j + W); j < e; j += st) { const v = Math.abs(d[j]); if (v > m) m = v; } out[i] = m; } }
+    return out;
+  };
+  return { lite: true, edited, duration: buf.duration, length: buf.length, sampleRate: sr, numberOfChannels: ch, pk: tops(PK, 1, 1), lv: tops(LV, ch, 4), wav: toWav(buf) };
+}
+/** `n` samples from sample `f` of a light copy, decoded. */
+async function liteCut(b, f, n) {
+  const ch = b.numberOfChannels, d = new Int16Array(await b.wav.slice(44 + f * ch * 2, 44 + (f + n) * ch * 2).arrayBuffer());
+  const out = ctx().createBuffer(ch, Math.max(1, Math.floor(d.length / ch)), b.sampleRate);
+  for (let c = 0; c < ch; c++) { const o = out.getChannelData(c); for (let i = 0, j = c; j < d.length; i++, j += ch) o[i] = d[j] / 32767; }
+  return out;
+}
+/** Play a light copy from a to b seconds, 6 seconds at a time, each stretch joined to the last on the exact sample.
+ *  `began(t)` gets the audio clock's time at which `a` sounds. Returns {stop}. */
+function litePlay(buf, a, b, began, failed) {
+  const sr = buf.sampleRate, f0 = Math.round(a * sr), f1 = Math.min(buf.length, Math.round(b * sr)), STEP = 6 * sr;
+  let dead = false; const live = new Set();
+  (async () => {
+    let t0 = null;
+    for (let f = f0; f < f1 && !dead; f += STEP) {
+      const part = await liteCut(buf, f, Math.min(STEP, f1 - f));
+      if (dead) return;
+      if (t0 == null) { t0 = Math.ceil((ctx().currentTime + 0.01) * ctx().sampleRate) / ctx().sampleRate; began(t0); }
+      const s = ctx().createBufferSource(); s.buffer = part; s.connect(ctx().destination);
+      s.onended = () => { live.delete(s); s.disconnect(); };
+      const at = t0 + (f - f0) / sr, late = ctx().currentTime - at;
+      s.start(Math.max(at, 0), late > 0 ? late : 0); live.add(s);
+      while (!dead && f + STEP < f1 && at + 6 - ctx().currentTime > 3) await new Promise((r) => setTimeout(r, 250));
+    }
+  })().catch((e) => { if (!dead) failed?.(e); });
+  return { stop() { dead = true; for (const s of live) { try { s.stop(); } catch { } } live.clear(); } };
+}
+const isEdited = (g) => !!g.buf && (g.buf.lite ? g.buf.edited : !!g.src && g.buf !== g.src);
+
 // ------------------------------------------------------------------ the edit model
 // segs: the main lane, pieces played one after another: {a, b} = source seconds a..b, or {sil: seconds}.
 //       seg.xf = crossfade (frames) across the join in front of it.
@@ -1040,7 +1083,12 @@ function build(node) {
   function scrubMain(t) {                          // move the playhead and play a short grain there, so dragging "searches" the sound
     g.ph = Math.max(0, Math.min(span(g), t));
     if (g.grain) { try { g.grain.stop(); } catch { } }
-    if (g.buf && g.ph < g.buf.duration - 0.01) { if (ctx().state === "suspended") ctx().resume(); const s = ctx().createBufferSource(); s.buffer = g.buf; s.connect(ctx().destination); s.start(0, g.ph, 0.09); g.grain = s; }
+    const run = g.grainRun = (g.grainRun || 0) + 1;
+    if (g.buf?.lite && g.ph < g.buf.duration - 0.01) {
+      if (ctx().state === "suspended") ctx().resume();
+      const b = g.buf, n = Math.round(0.09 * b.sampleRate);
+      liteCut(b, Math.round(g.ph * b.sampleRate), n).then((part) => { if (g.grainRun !== run || g.dead) return; const s = ctx().createBufferSource(); s.buffer = part; s.connect(ctx().destination); s.start(); g.grain = s; }).catch(() => { });
+    } else if (g.buf && g.ph < g.buf.duration - 0.01) { if (ctx().state === "suspended") ctx().resume(); const s = ctx().createBufferSource(); s.buffer = g.buf; s.connect(ctx().destination); s.start(0, g.ph, 0.09); g.grain = s; }
     paint(node);
   }
 
@@ -1055,6 +1103,14 @@ function build(node) {
   // Anything that needs the original's sound (the editor, saving the mix) loads it again first.
   const ghost = (b) => ({ ghost: true, duration: b.duration, sampleRate: b.sampleRate, numberOfChannels: b.numberOfChannels, length: b.length });
   g.realSrc = async () => { if (g.src?.ghost && g.srcRel) { const rel = g.srcRel, b = await decodeRel(rel); if (g.srcRel === rel && g.src?.ghost) g.src = b; } };
+  // outside the editor: the waveform's heights and a wav blob, no decoded sound (see lite)
+  const slim = () => {
+    if (!g.src || !g.buf || g.buf.lite || g.playing >= 0 || g.node_src) return;
+    try { g.buf = lite(g.buf, g.buf !== g.src); } catch (e) { console.warn("[Geiru Audio Splitter] kept the decoded sound:", e); return; }
+    if (!g.src.ghost) g.src = ghost(g.src);
+    g.capsFor = null;
+  };
+  g.slim = slim;
   const rerender = () => {
     if (!g.src) return;
     if (g.src.ghost) {                           // the original was let go: load it, then mix
@@ -1072,7 +1128,7 @@ function build(node) {
     freeBufs();
     if (g.view !== "edit") {                     // outside the editor only the finished mix is kept
       g.blockBufs.clear(); g.mainBuf = null;
-      if (g.buf !== g.src && !g.committing) g.src = ghost(g.src);
+      if (!g.committing) slim();
     }
     g.ph = Math.min(g.ph, T()); g.v1 = Math.min(Math.max(g.v1, g.v0 + 0.3), Math.max(T(), 0.3)); g.v0 = Math.max(0, Math.min(g.v0, g.v1 - 0.3));
     g.dirty = true; paint(node);
@@ -1581,7 +1637,7 @@ function build(node) {
   };
   bDone.onclick = async () => { stop(node); bDone.disabled = true; await commitEdit(node); if (g.tab === "lat") toView("aud"); g.autoSave(); bDone.disabled = false; g.split = false; openSide(false); closeSess(); setView(node, "main");
     g.blockBufs.clear(); g.mainBuf = null; g.capsFor = null;
-    if (g.src && !g.src.ghost && g.buf && g.buf !== g.src) g.src = ghost(g.src); };     // the main screen only needs the finished mix: the clips load again when Edit is opened
+    slim(); paint(node); };     // the main screen only needs the finished mix: the clips load again when Edit is opened
 
   // --- voice changer sidebar
   const openSide = (on) => {
@@ -1886,15 +1942,15 @@ async function reload(node, force) {
       if (/fetch|network/i.test(e.message || "") && (g.retry = (g.retry || 0) + 1) <= 3) setTimeout(() => { if (baseRel(node) === rel && !g.src) reload(node, true); }, 1500);   // the page was still starting up
     }
   }
-  if (!g.pending) g.mainFile.du.textContent = g.buf ? g.buf.duration.toFixed(1) + "s" + (g.src && g.buf !== g.src ? " · edited" : "") : "";
+  if (!g.pending) g.mainFile.du.textContent = g.buf ? g.buf.duration.toFixed(1) + "s" + (isEdited(g) ? " · edited" : "") : "";
   paintFiles(node); paint(node); g.loadTr?.();
 }
 function drawWave(c, buf, a, b, x0, x1, y, h, col, vol = 1) {   // vol: the clip's volume, so louder clips draw taller (red where it goes over full volume)
-  const d = buf.getChannelData(0), sr = buf.sampleRate;
+  const d = buf.lite ? buf.pk : buf.getChannelData(0), sr = buf.lite ? 1 / PK : buf.sampleRate;
   c.fillStyle = col;
   for (let x = x0; x < x1; x += 1) {
     const ta = a + (x - x0) / (x1 - x0) * (b - a), tb = a + (x + 1 - x0) / (x1 - x0) * (b - a);
-    const s0 = Math.max(0, Math.floor(ta * sr)), s1 = Math.min(d.length, Math.floor(tb * sr)), st = Math.max(1, (s1 - s0) >> 6);
+    const s0 = Math.max(0, Math.floor(ta * sr)), s1 = Math.min(d.length, buf.lite ? Math.max(s0 + 1, Math.floor(tb * sr)) : Math.floor(tb * sr)), st = buf.lite ? 1 : Math.max(1, (s1 - s0) >> 6);
     let m = 0;
     for (let i = s0; i < s1; i += st) { const v = Math.abs(d[i]); if (v > m) m = v; }
     const lv = m * vol, hh = Math.max(1.5, Math.min(1, lv) * h);
@@ -1908,8 +1964,8 @@ function caps(g) {
   const ch = (g.tr?.chunks || []).filter((k) => k[0] != null);
   if (!g.buf || !ch.length) return ch;
   if (g.capsFor?.tr === g.tr && g.capsFor?.buf === g.buf) return g.capsFor.out;
-  const sr = g.buf.sampleRate, W = Math.round(sr * 0.02), n = Math.floor(g.buf.length / W), lv = new Float32Array(n);
-  for (let c = 0; c < g.buf.numberOfChannels; c++) { const d = g.buf.getChannelData(c); for (let i = 0; i < n; i++) { let m = 0; for (let j = i * W, e = j + W; j < e; j += 4) { const v = Math.abs(d[j]); if (v > m) m = v; } if (m > lv[i]) lv[i] = m; } }
+  const sr = g.buf.sampleRate, W = Math.round(sr * 0.02), n = Math.floor(g.buf.length / W), lv = g.buf.lite ? g.buf.lv : new Float32Array(n);
+  if (!g.buf.lite) for (let c = 0; c < g.buf.numberOfChannels; c++) { const d = g.buf.getChannelData(c); for (let i = 0; i < n; i++) { let m = 0; for (let j = i * W, e = j + W; j < e; j += 4) { const v = Math.abs(d[j]); if (v > m) m = v; } if (m > lv[i]) lv[i] = m; } }
   let pk = 0; for (let i = 0; i < n; i++) if (lv[i] > pk) pk = lv[i];
   const th = Math.max(0.01, pk * 0.08), loud = (i) => lv[i] > th && (lv[i + 1] > th || lv[i - 1] > th);      // two loud windows in a row, so a click doesn't count
   const out = ch.map(([a, b, t]) => {
@@ -1929,7 +1985,7 @@ function paint(node) {
   const s = settings(node), dur = g.buf ? g.buf.duration : 0;
   const lay = layoutClips(dur, s); g.clips = lay.clips; g.L = lay.L;
   syncInputs(node);
-  if (!g.pending) g.mainFile.du.textContent = g.buf ? g.buf.duration.toFixed(1) + "s" + (g.src && g.buf !== g.src ? " · edited" : "") : "";
+  if (!g.pending) g.mainFile.du.textContent = g.buf ? g.buf.duration.toFixed(1) + "s" + (isEdited(g) ? " · edited" : "") : "";
   if (g.view === "edit") { drawEditor(node); return; }
   fitCanvas(g.cv);
   const cv = g.cv, c = cv.getContext("2d"), Wd = cv.width, H = cv.height, T = span(g), px = (t) => t / T * Wd;
@@ -2102,16 +2158,20 @@ function stop(node) {
   const g = node._gas;
   cancelAnimationFrame(g.raf);
   if (g.node_src) { try { g.node_src.stop(); } catch { } g.node_src = null; }
-  g.playing = -1; g.now.textContent = ""; paint(node);
+  g.playing = -1; g.now.textContent = "";
+  if (g.view !== "edit" && !g.committing) g.slim?.();       // the sound changed while it played: let the decoded copy go now
+  paint(node);
 }
 function play(node, a, b, fixed) {
   const g = node._gas; stop(node);
   if (!g.buf) return;
   if (ctx().state === "suspended") ctx().resume();
-  const dur = g.buf.duration, t0 = ctx().currentTime, ed = g.view === "edit";
-  if (a < dur) { const s = ctx().createBufferSource(); s.buffer = g.buf; s.connect(ctx().destination); s.start(0, a, Math.min(b, dur) - a); g.node_src = s; }
+  const dur = g.buf.duration, ed = g.view === "edit";
+  let t0 = ctx().currentTime;
+  if (a < dur && g.buf.lite) { t0 = null; g.node_src = litePlay(g.buf, a, Math.min(b, dur), (t) => { t0 = t; }, (e) => { stop(node); g.say?.("Couldn't play: " + e.message); }); }
+  else if (a < dur) { const s = ctx().createBufferSource(); s.buffer = g.buf; s.connect(ctx().destination); s.start(0, a, Math.min(b, dur) - a); g.node_src = s; }
   const step = () => {
-    const t = Math.min(b, a + (ctx().currentTime - t0));
+    const t = Math.min(b, a + (t0 == null ? 0 : Math.max(0, ctx().currentTime - t0)));
     g.ph = t;
     let act = fixed; if (act === undefined) { act = 0; g.clips.forEach((c, i) => { if (t >= c.s && t < c.e) act = i; }); }
     g.playing = act;

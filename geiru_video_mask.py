@@ -150,6 +150,29 @@ def read_mask(annotated):
     return meta, stored > 0
 
 
+def _read_part(annotated, start, n):
+    """(metadata, bool [k, h, w], where they start among the n) for the n frames from `start` seconds: just those
+    frames are read from the file."""
+    from safetensors import safe_open
+    path = media_io.resolve(annotated)
+    if not os.path.isfile(path):
+        read_mask(annotated)                                   # raises the message that says what to do
+    with safe_open(path, framework="pt") as fh:
+        meta = fh.metadata() or {}
+        sl = fh.get_slice("mask")
+        have = sl.get_shape()[0]
+        at = round(float(start or 0) * media_io.FPS) - int(meta.get("start_frame", 0))
+        a = min(have, max(0, at))
+        b = max(a, min(have, at + n))
+        rows = sl[a:b]
+    if meta.get("format") == "packed1":
+        w = int(meta["width"])
+        rows = torch.from_numpy(np.unpackbits(rows.numpy(), axis=-1, count=w).view(bool))
+    else:
+        rows = rows > 0
+    return meta, rows, max(0, min(n, a - at))
+
+
 def save_mask(masks, source, first, how, sub=SUBFOLDER, prefix=""):
     """Write bool [n, h, w] as a packed mask plus its overlay sprite; the info
     the panel keeps on the clip. `sub` is the input subfolder: the masks
@@ -346,12 +369,11 @@ def load_mask(annotated, n, start=None, mirror=False, crop=None, rotate=0):
     at the resolution it was saved at; callers bring it to the size they work
     at. Frames it doesn't cover (the trim was widened after masking) come out
     empty, so they are kept as filmed. Returns [n, h, w] float."""
-    meta, stored = read_mask(annotated)
-    at = round(float(start or 0) * media_io.FPS) - int(meta.get("start_frame", 0))
-    idx = torch.arange(at, at + n)
-    inside = (idx >= 0) & (idx < stored.shape[0])
+    meta, stored, at = _read_part(annotated, start, n)          # only the frames asked for, not the whole video's mask
     m = torch.zeros(n, *stored.shape[1:])
-    m[inside] = stored[idx[inside]].float()
+    inside = torch.zeros(n, dtype=torch.bool)
+    inside[at:at + stored.shape[0]] = True
+    m[at:at + stored.shape[0]] = stored.float()
     if not bool(inside.all()):
         print(f"[Geiru Video Splitter] the mask covers {int(inside.sum())} of the {n} frames sent; the rest "
               "stay as filmed. Mask the clip again to cover the new trim.")

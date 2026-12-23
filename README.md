@@ -249,6 +249,8 @@ The trim, crop and mask editor is from **[Adudeguyman](https://github.com/Adudeg
 
 **Split and save** writes every clip to `output/prepped_video/<split name>/`, and **Open clips folder** opens that folder. **Export base video** saves the whole kept video as one clean file. **Save edit** and **Load edit** keep an edit under a name.
 
+**Small previews:** the node plays a small copy of your video, which keeps the browser light. ComfyUI makes it the first time you load a video, and the node plays the full video until it's ready. **✂ Edit** and **◐ Mask** always open the full video, and your clips are always made from the full video. The copies are kept in `input/geiru_video/previews/`. **Clear cache** deletes them, except for the videos loaded now. It doesn't touch your videos, masks, saved edits or clips.
+
 ## Size
 Geiru Reference To Video's width and height set the size of the clips. When the workflow runs, the video is cropped to that shape and resized to that size. Nothing is stretched.
 

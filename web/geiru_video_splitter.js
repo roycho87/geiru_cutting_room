@@ -445,8 +445,9 @@ function build(node) {
   const bSessLoad = btn("Load edit", "Bring back an edit you saved earlier: the video, its trim, crop and size, the mask and its layers, and the clip settings.");
   const bSessSave = btn("Save edit", "Save the edit as it is now, under a name, so you can come back to it later (Load edit). Saved in input/geiru_video/sessions/.");
   const bOpen = btn("Open clips folder", "Open the folder Split and save wrote this split's clips to. Greyed out until the clips have been split and saved."); bOpen.disabled = true;
+  const bClear = btn("Clear cache", "Delete the small preview copies this node made of your videos (input/geiru_video/previews/). The video loaded now keeps its copy. Your videos, masks, saved edits and clips aren't touched, and a copy is made again when you next load that video.");
   const mainBtns = el("div", "gvs-row"); mainBtns.append(bLoad, bEdit, bMask, bSplit, bOpen);
-  const sessRow = el("div", "gvs-row"); sessRow.append(bSessLoad, bSessSave, bExport);
+  const sessRow = el("div", "gvs-row"); sessRow.append(bSessLoad, bSessSave, bExport, bClear);
   const bSnap = btn("⤢ Snap to the video's aspect ratio", "", "");
   bSnap.onclick = () => {
     const t = refTarget(node), shape = videoShape(node);
@@ -675,6 +676,15 @@ function build(node) {
     const nmv = settings(node).split_name;
     try { const r = await post("/clips_saved", { split_name: nmv }); if (settings(node).split_name === nmv) bOpen.disabled = !(r.ok && r.exists); } catch { bOpen.disabled = true; }
   };
+  bClear.onclick = async () => {
+    bClear.disabled = true;
+    try {
+      const keep = [...new Set((app.graph?._nodes || []).filter((n) => n._gvs).map((n) => getState(n).file).filter(Boolean))];
+      const r = await post("/clear_previews", { keep }); if (!r.ok) throw new Error(r.error);
+      say(r.removed ? `Deleted ${r.removed} preview ${r.removed === 1 ? "copy" : "copies"} (${r.mb} MB).` + (r.kept ? " The one in use was kept." : "") : r.kept ? "Nothing to clear: the only preview copy is the one in use." : "Nothing to clear.");
+    } catch (e) { say("Couldn't clear the cache: " + e.message); }
+    bClear.disabled = false;
+  };
   bOpen.onclick = async () => { try { const r = await post("/open_clips", { split_name: settings(node).split_name }); say(r.ok ? `Opened ${r.folder}` : r.error); } catch (e) { say("Couldn't open the folder: " + e.message); } };
 
   // --- saved edits
@@ -718,7 +728,7 @@ function build(node) {
   };
 
   // --- playing
-  function stop() { g.playing = null; try { vid.pause(); } catch { } now.textContent = ""; paint(node); }
+  function stop() { g.playing = null; try { vid.pause(); } catch { } now.textContent = ""; paint(node); if (g.pv && g.vidFile && g.vidFile !== g.pv) sync(node); }      // (the small copy came in while it played)
   g.stop = stop;
   const play = (a, b, label) => {
     const st = getState(node); if (!st.file) return;
@@ -741,6 +751,9 @@ function build(node) {
     raf = requestAnimationFrame(tick);
   };
   vid.addEventListener("playing", () => { if (!raf) raf = requestAnimationFrame(tick); });
+  vid.addEventListener("error", () => {                    // the small copy won't play (deleted, say): the full video
+    const st = getState(node); if (g.vidFile && g.vidFile !== st.file && g.pv === g.vidFile) { g.pv = st.file; sync(node); }
+  });
   vid.addEventListener("ended", () => { if (g.playing) stop(); });
   // the pictures (and the time row) scrub: press and drag to look through the video; a clip box plays that clip
   const at = (e) => {
@@ -797,6 +810,33 @@ function fit(node) {
   });
 }
 
+/** The file this node's own viewer and filmstrip use: a small copy ComfyUI makes of the video (once per video), so
+ *  the page doesn't hold the full one. Null for a moment, until ComfyUI has said whether there is a copy. While the
+ *  copy is being made the full video is used, and the viewer changes over when it is ready (not while it plays). */
+function playFile(node) {
+  const g = node._gvs, st = getState(node); if (!st.file) return null;
+  if (g.pvFor !== st.file) {
+    g.pvFor = st.file; g.pv = null;
+    const file = st.file, mine = () => !g.dead && g.pvFor === file;
+    (async () => {
+      let tries = 0;
+      while (mine()) {
+        let r = null;
+        try { r = await post("/preview", { file }); } catch { /* ComfyUI is busy or restarting */ }
+        if (!mine()) return;
+        if (r?.ok && r.ready) {
+          const was = g.pv; g.pv = r.file;
+          if (was !== r.file) sync(node);
+          return;
+        }
+        if (r && !r.ok || !r && ++tries > 5) { g.pv = file; sync(node); return; }        // no copy: the full video
+        if (r?.ok && !g.pv) { g.pv = file; sync(node); }
+        await new Promise((res) => setTimeout(res, 1500));
+      }
+    })();
+  }
+  return g.pv;
+}
 /** The filmstrip's pictures: a few frames across the kept video, grabbed from a hidden video element.
  *  Right after a page refresh the browser can be busy loading every node's media at once, and this video's requests
  *  can stall or fail. So every step has a time limit, and a strip that didn't finish is tried again (up to 6 times,
@@ -804,6 +844,7 @@ function fit(node) {
 async function makeThumbs(node, attempt = 0) {
   const g = node._gvs, st = getState(node), p = plan(node);
   if (!st.file || !p) { g.thumbs = []; return; }
+  const from = playFile(node); if (!from) return;                  // called again as soon as it is known
   const key = [st.file, p.t0, p.t1, st.mirror, st.rotate, JSON.stringify(st.crop || 0)].join("|");
   if (key === g.thumbKey && !attempt) return;
   if (!attempt) g.thumbs = [];
@@ -814,7 +855,7 @@ async function makeThumbs(node, attempt = 0) {
     const timer = setTimeout(() => rej(new Error("slow")), ms);
     start(() => { clearTimeout(timer); res(); }, () => { clearTimeout(timer); rej(new Error("video")); });
   });
-  const v = document.createElement("video"); v.muted = true; v.preload = "metadata"; v.crossOrigin = "anonymous"; v.src = viewURL(st.file);
+  const v = document.createElement("video"); v.muted = true; v.preload = "metadata"; v.crossOrigin = "anonymous"; v.src = viewURL(from);
   let done = false;
   try {
     await within(20000, (ok, bad) => { v.addEventListener("loadedmetadata", ok, { once: true }); v.addEventListener("error", bad, { once: true }); });
@@ -1001,14 +1042,15 @@ function sync(node) {
     const trimmed = p && (p.t0 > 0.02 || p.t1 < (+st.duration || 0) - 0.02);
     g.meta.textContent = `${st.width}×${st.height} · ${(+st.duration || 0).toFixed(1)} s` + (trimmed ? ` · kept ${p.kept.toFixed(1)} s` : "") +
       (st.has_audio ? " · sound" : " · no sound") + (st.mask ? " · masked" : "");
-    const url = viewURL(st.file);
-    if (g.vidFile !== st.file) { g.vidFile = st.file; g.vid.src = url; g.ph = 0; }
+    if (g.phFor !== st.file) { g.phFor = st.file; g.ph = 0; if (g.vidFile) { g.vidFile = ""; g.playing = null; g.vid.pause(); g.vid.removeAttribute("src"); g.vid.load?.(); } }
+    const show = playFile(node);
+    if (show && g.vidFile !== show && !(g.vidFile && (g.playing || !g.vid.paused))) { g.vidFile = show; g.vid.src = viewURL(show); }
     // the mask on the viewer, tinted over the frame like the Edit screen's "show mask"
     const sprite = st.mask && st.mask_info?.sprite, turned = ((+st.rotate || 0) % 360) !== 0;
     const want = sprite && !turned ? sprite.file : "";
     if (g.maskLayer && g.maskLayer.file !== want) { try { g.maskLayer.detach(); } catch { } g.maskLayer = null; }
     if (want && !g.maskLayer) {
-      g.maskLayer = maskOverlay(g.vid, g.view, { file: st.mask, ...st.mask_info, ...sprite, src: st.mask }, "contain", { append: true });
+      g.maskLayer = maskOverlay(g.vid, g.view, { file: st.mask, ...st.mask_info, ...sprite, src: st.mask }, "contain", { append: true, small: true });
       g.maskLayer.file = want;
       const cvs = g.view.querySelector("canvas"); if (cvs) cvs.style.cssText = "position:absolute;inset:0;width:100%;height:100%;pointer-events:none;background:transparent;border-radius:0;cursor:default;";
       g.view.append(g.vtag);
@@ -1031,6 +1073,7 @@ function sync(node) {
     }
   } else {
     g.nm.textContent = "no video loaded: click here, press Load file, or drop a video"; g.nm.classList.add("dim"); g.meta.textContent = "";
+    g.pvFor = g.phFor = "";
     if (g.vidFile) { g.vidFile = ""; g.vid.removeAttribute("src"); g.vid.load?.(); }
     if (g.maskLayer) { try { g.maskLayer.detach(); } catch { } g.maskLayer = null; }
   }
@@ -1114,7 +1157,7 @@ app.registerExtension({
     const onRemoved = nodeType.prototype.onRemoved;
     nodeType.prototype.onRemoved = function () {
       const g = this._gvs;
-      if (g) { g.dead = true; try { g.vid.pause(); g.vid.removeAttribute("src"); } catch { } }
+      if (g) { g.dead = true; try { g.vid.pause(); g.vid.removeAttribute("src"); g.vid.load(); } catch { } try { g.maskLayer?.detach(); } catch { } g.maskLayer = null; g.thumbs = []; }
       return onRemoved?.apply(this, arguments);
     };
     const onExecuted = nodeType.prototype.onExecuted;
