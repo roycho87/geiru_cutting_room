@@ -1,7 +1,7 @@
 [project]
 name = "geiru-audio-splitter"
 description = "Geiru Cutting Room: nodes for long MiniMax H3 videos. Geiru Prompt keeps a prompt for every context window or every clip of a chain in one H3 Prompt IDE style editor, Geiru Media Loader keeps each clip's reference files, and Geiru Reference To Video makes one conditioning per window. Geiru Audio Splitter loads, records, edits and splits one long audio track into H3-length clips, with Demucs separation, a ChatterBox voice changer and Whisper transcription built in. Geiru Video Splitter loads, trims, crops, masks and splits one long video into H3-length clips for video-to-video edits, with SAM 3.1 Auto Mask. Geiru Clip Combiner joins the finished clips back into one video."
-version = "1.5.6"
+version = "1.5.7"
 license = { text = "GPL-3.0" }
 dependencies = ["demucs", "transformers", "conformer", "diffusers", "s3tokenizer", "librosa", "omegaconf", "einops"]
 

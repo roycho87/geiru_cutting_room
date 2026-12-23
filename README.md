@@ -350,6 +350,12 @@ Needs ffmpeg (on your system, or from the `imageio-ffmpeg` package).
 
 ---
 
+## Example workflows
+Start with one of these. The notes inside each one explain how to set it up and what every node does. Both also need the [Geiru Context Suite](https://github.com/roycho87/geiru_context_suite).
+
+- [`Geiru_Cutting_Room_ExampleWorkflow.json`](example_workflows/Geiru_Cutting_Room_ExampleWorkflow.json) makes a long video one clip at a time, and each clip picks up where the last one ended. Start from a prompt and references, follow your own audio, or change part of a video. The Clip Combiner joins the clips at the end.
+- [`Geiru_Hybrid_Windows_ExampleWorkflow.json`](example_workflows/Geiru_Hybrid_Windows_ExampleWorkflow.json) makes one long video in overlapping windows. You approve each window before the next one is made, then the joins are blended.
+
 ## Example workflow: Geiru Christmas Special
 [`example_workflows/Geiru_Christmas_Special.json`](example_workflows/Geiru_Christmas_Special.json) makes a music video from one long song, shot by shot: the Audio Splitter gives each shot its piece of the song, Geiru Context carries each shot into the next with degradation protection, and the Clip Combiner joins the clips at the end. The notes in the workflow explain each node, how to run the chain and how to join the clips.
 
