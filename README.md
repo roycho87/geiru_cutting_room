@@ -351,10 +351,21 @@ Needs ffmpeg (on your system, or from the `imageio-ffmpeg` package).
 ---
 
 ## Example workflows
-Start with one of these. The notes inside each one explain how to set it up and what every node does. Both also need the [Geiru Context Suite](https://github.com/roycho87/geiru_context_suite).
+Start with one of these. The notes inside each one explain how to set it up and what every node does. They also need the [Geiru Context Suite](https://github.com/roycho87/geiru_context_suite).
 
 - [`Geiru_Cutting_Room_ExampleWorkflow.json`](example_workflows/Geiru_Cutting_Room_ExampleWorkflow.json) makes a long video one clip at a time, and each clip picks up where the last one ended. Start from a prompt and references, follow your own audio, or change part of a video. The Clip Combiner joins the clips at the end.
+- [`Geiru_Cutting_Room_Upscale.json`](example_workflows/Geiru_Cutting_Room_Upscale.json) is the same workflow with an upscale at the end: each clip is upscaled 1.5x in the same run, right after it's made. See [Upscaling](#upscaling).
 - [`Geiru_Hybrid_Windows_ExampleWorkflow.json`](example_workflows/Geiru_Hybrid_Windows_ExampleWorkflow.json) makes one long video in overlapping windows. You approve each window before the next one is made, then the joins are blended.
+
+## Upscaling
+The upscaler is in the [Geiru Context Suite](https://github.com/roycho87/geiru_context_suite#geiru-upscale) (1.1.54 or newer): **Geiru Upscale**, **Geiru Decode**, and two optional nodes, **Geiru Upscale LoRA** and **Geiru Protection Override**. The `Geiru_Cutting_Room_Upscale.json` workflow has them wired in.
+
+- Geiru Upscale reads the clip Geiru Save Latent saved. With Geiru Reference To Video in the workflow, the prompt and references are in that file by themselves.
+- It continues from the last upscaled clip by itself, so upscale in order from clip 1.
+- It needs the **3D** [H3 latent upscaler](https://huggingface.co/LBH-123-AI/Minimax_h3_latent_Upscaler) by LBH-123-AI in `models/latent_upscale_models`.
+- Tiling is on in the workflow, for less memory.
+- The upscaled clips are saved in `output/geiru_cutting_room_upscaled`. Load that folder in the Clip Combiner to join them.
+- Only want low-res? Bypass the **Upscale** group.
 
 ## Example workflow: Geiru Christmas Special
 [`example_workflows/Geiru_Christmas_Special.json`](example_workflows/Geiru_Christmas_Special.json) makes a music video from one long song, shot by shot: the Audio Splitter gives each shot its piece of the song, Geiru Context carries each shot into the next with degradation protection, and the Clip Combiner joins the clips at the end. The notes in the workflow explain each node, how to run the chain and how to join the clips.
