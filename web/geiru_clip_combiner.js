@@ -7,6 +7,7 @@
 // Buttons follow Geiru Window Director (whose buttons follow NikoDemon80's Motion Context Chain node).
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
+import { onSignal } from "./geiru_signals.mjs?v=g1";
 
 const NODE = "GeiruClipCombiner";
 const ROUTE = "/geiru_clip_combiner";
@@ -570,9 +571,9 @@ if (!app.extensions?.some?.((e) => e.name === EXT_NAME)) app.registerExtension({
       const r = onCreated?.apply(this, arguments);
       this.color = TITLE_PINK; this.bgcolor = BODY_PINK;
       themeCombiner(this);
-      const me = this, themeTimer = setInterval(() => { if (me.graph) themeCombiner(me); }, 700);
+      const me = this, stopTheme = onSignal(() => { if (me.graph) themeCombiner(me); });
       const gone = this.onRemoved;
-      this.onRemoved = function () { clearInterval(themeTimer); return gone?.apply(this, arguments); };
+      this.onRemoved = function () { stopTheme(); return gone?.apply(this, arguments); };
       hideWidget(W(this, "state"));
       const g = build(this);
       this.setSize?.([MIN_W, 620]);

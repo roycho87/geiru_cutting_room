@@ -4,6 +4,7 @@
 // Fantastic H3 Prompt Builder media loader, MIT).
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
+import { signal, onSignal, watch } from "./geiru_signals.mjs?v=g1";
 import { openVideoEditor, viewURL, maskOverlay, savedExtras, savedStrength, savedFit, savedCore } from "./geiru_video_edit.mjs";
 
 const NODE = "GeiruVideoSplitter";
@@ -245,12 +246,12 @@ function linkedShot(node) {
   const inp = node.inputs?.find((i) => i.name === "shot_number");
   if (!inp || inp.link == null) return null;
   const link = app.graph.links?.[inp.link] ?? app.graph.links?.get?.(inp.link);
-  const src = link && app.graph.getNodeById(link.origin_id);
+  const src = watch(link && app.graph.getNodeById(link.origin_id));
   const w = src?.widgets?.find((x) => x.name === "shot_number");
   return w ? +w.value : null;
 }
 async function counterShot() {
-  const c = (app.graph?._nodes || []).find((n) => n.type === COUNTER && n.mode !== 2 && n.mode !== 4);
+  const c = (app.graph?._nodes || []).find((n) => n.type === COUNTER && watch(n).mode !== 2 && n.mode !== 4);
   if (!c) return null;
   if (W(c, "use_classic_counter")?.value !== false) return +W(c, "shot_number")?.value || 1;
   try {
@@ -267,7 +268,7 @@ function ref2vOf(node) {
   const g = node.graph || app.graph, out = node.outputs?.find((o) => o.name === "av_latent");
   for (const id of out?.links ?? []) {
     const t = g?.links?.[id] ? g.getNodeById?.(g.links[id].target_id) : null;
-    if (t && typeOf(t) === REF2V && t.mode !== 2 && t.mode !== 4) return t;
+    if (t && typeOf(t) === REF2V && watch(t).mode !== 2 && t.mode !== 4) return t;
   }
   return null;
 }
@@ -277,7 +278,7 @@ function refNumber(ref, name) {
   const g = ref.graph || app.graph, inp = ref.inputs?.find((i) => i.name === name);
   const put = (n, w) => (v) => { w.value = v; w.callback?.(v); n.setDirtyCanvas?.(true, true); };
   if (inp?.link == null) { const w = W(ref, name); return w ? { value: +w.value, set: put(ref, w) } : { value: null }; }
-  const src = g?.links?.[inp.link] ? g.getNodeById?.(g.links[inp.link].origin_id) : null;
+  const src = g?.links?.[inp.link] ? watch(g.getNodeById?.(g.links[inp.link].origin_id)) : null;
   const w = src?.widgets?.find((x) => x.name === "value") || (/primitive|^int$|integer/i.test(String(typeOf(src) || "")) ? src?.widgets?.[0] : null);
   if (src && w && Number.isFinite(+w.value) && !(src.inputs ?? []).some((i) => i.link != null)) return { value: +w.value, set: put(src, w), wired: true };
   return { value: null, wired: true };
@@ -1158,9 +1159,9 @@ app.registerExtension({
         const r = onCreated?.apply(this, arguments);
         this.color = TITLE_PINK; this.bgcolor = dark;
         theme(this, dark);
-        const node = this, timer = setInterval(() => { if (node.graph) theme(node, dark); }, 700);
+        const node = this, stopTheme = onSignal(() => { if (node.graph) theme(node, dark); });
         const removed = this.onRemoved;
-        this.onRemoved = function () { clearInterval(timer); return removed?.apply(this, arguments); };
+        this.onRemoved = function () { stopTheme(); return removed?.apply(this, arguments); };
         const labels = { GeiruVideoRepair: { video: "video (video splitter)", mask: "mask (video splitter)" } }[nodeData.name] || {};
         for (const inp of this.inputs || []) if (labels[inp.name]) inp.label = labels[inp.name];
         return r;
@@ -1178,9 +1179,10 @@ app.registerExtension({
       const r = onCreated?.apply(this, arguments);
       this.color = TITLE_PINK; this.bgcolor = PURPLE;
       theme(this, PURPLE);
-      const node = this, timer = setInterval(() => { if (node.graph) theme(node, PURPLE); }, 700);
+      const node = this, stopTheme = onSignal(() => { if (node.graph) theme(node, PURPLE); });
+      setTimeout(signal, LOAD_MS + 100);            // the size settles once the load is over
       const removed = this.onRemoved;
-      this.onRemoved = function () { clearInterval(timer); return removed?.apply(this, arguments); };
+      this.onRemoved = function () { stopTheme(); return removed?.apply(this, arguments); };
       prep(this);
       build(this); this._gvs.syncBypass();
       this.setSize?.([MIN_W + 60, 460]);
@@ -1193,7 +1195,7 @@ app.registerExtension({
       // the first output was called "video"; a saved workflow still has that name on it
       const o0 = this.outputs?.[0]; if (o0 && o0.name === "video") { o0.name = "base_video"; if (o0.label === "video") delete o0.label; if (o0.localized_name === "video") o0.localized_name = "base_video"; }
       prep(this);
-      if (this._gvs) { this._gvs.born = Date.now(); this._gvs.rowMatched = false; this._gvs.syncBypass(); this._gvs.thumbKey = ""; sync(this); this._gvs.checkClips(); }
+      if (this._gvs) { this._gvs.born = Date.now(); setTimeout(signal, LOAD_MS + 100); this._gvs.rowMatched = false; this._gvs.syncBypass(); this._gvs.thumbKey = ""; sync(this); this._gvs.checkClips(); }
       return r;
     };
     const onResize = nodeType.prototype.onResize;
@@ -1222,8 +1224,8 @@ app.registerExtension({
   },
 });
 
-// follow the shot: a wired number first, else the Geiru Shot Counter in the workflow
-setInterval(async () => {
+// follow the shot: a wired number first, else the Geiru Shot Counter in the workflow. Looks when a signal comes in.
+onSignal(async () => {
   for (const n of app.graph?._nodes || []) {
     if (n.type !== NODE || !n._gvs) continue;
     const g = n._gvs;
@@ -1234,4 +1236,4 @@ setInterval(async () => {
     const t = refTarget(n), sig = t ? [t.ref.id, t.w.value, t.h.value, !!t.w.set, !!t.h.set, Date.now() - g.born > LOAD_MS].join("|") : "";
     if (s !== g.shot || how !== g.shotHow || sig !== g.refSig) { g.shot = s; g.shotHow = how; g.refSig = sig; sync(n); }
   }
-}, 1500);
+}, 500);

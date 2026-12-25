@@ -9,10 +9,12 @@
 const LOADS = ["MiniMaxH3MotionContextLoadLatent", "GeiruLoadLatent"];
 const SAVES = ["MiniMaxH3MotionContextSaveLatent", "GeiruSaveLatent"];
 const COUNTER = "H3ClownShotCounter";
-import {isLight, themeNode, ink} from "./geiru_theme.mjs?v=g4";
+import {isLight, themeNode, ink} from "./geiru_theme.mjs?v=g5";
+import {signal, onSignal, watch} from "../geiru_signals.mjs?v=g1";
 
 const LOADER = "GeiruMediaLoader";
 const REF2V = ["GeiruReferenceToVideo", "MiniMaxH3ReferenceToVideo"];
+const READS = new Set([...LOADS, ...SAVES, COUNTER, LOADER, ...REF2V]);     // their settings are followed
 const STATE_WIDGET = "chain_state";
 const MAX_CLIP = 9999;
 
@@ -111,6 +113,7 @@ function readNumber(n, name) {
         link = up ? linkOf(g, up.link) : null;
         src = link ? g.getNodeById?.(link.origin_id) : null;
     }
+    watch(src);
     if (src && src.mode !== 4 && src.mode !== 2 && !(src.inputs ?? []).some((i) => i.link != null)) {
         const plain = (src.widgets ?? []).filter((w) => w.name !== "control_after_generate" && w.type !== "button");
         const w = plain.find((x) => x.name === "value") ?? (plain.length === 1 ? plain[0] : null);
@@ -255,6 +258,7 @@ export function installGeiruLayer(ctx) {
     function writeState() {
         if (!stateWidget) return;
         stateWidget.value = JSON.stringify(S);
+        signal();                    // the Media Loader and Geiru Reference To Video follow the mode and the view
         ctx.dirty();
     }
 
@@ -356,7 +360,7 @@ export function installGeiruLayer(ctx) {
             for (const id of out.links ?? []) {
                 const link = (node.graph || app.graph)?.links?.[id];
                 const target = link ? (node.graph || app.graph).getNodeById?.(link.target_id) : null;
-                if (target && widget(target, "length")) return target;
+                if (target && widget(target, "length")) return watch(target);
             }
         }
         for (const t of REF2V) {
@@ -952,13 +956,14 @@ export function installGeiruLayer(ctx) {
     }
 
     let renderSig = "";
+    let drawnWidth = 0, widthTimer = 0;
     function signature() {
         if (S.mode === "motion") {
             return JSON.stringify(["m", isLight(), S.motion.view, chainClip(), chainRead()?.from, chainWired(), chainNote(), clipCount(), counterWarning(),
                 Object.keys(S.motion.clips).filter((k) => String(S.motion.clips[k] ?? "").trim()).join(",")]);
         }
         const i = windowsInfo();
-        return JSON.stringify(["w", isLight(), panel.clientWidth, S.windows.source, S.windows.manual.context, S.windows.manual.overlap, S.windows.view, i.length, i.context, i.overlap, i.method, i.split, i.ok, i.unknown.join(), i.last.join(), i.splitWired,
+        return JSON.stringify(["w", isLight(), S.windows.source, S.windows.manual.context, S.windows.manual.overlap, S.windows.view, i.length, i.context, i.overlap, i.method, i.split, i.ok, i.unknown.join(), i.last.join(), i.splitWired,
             Object.keys(S.windows.prompts).filter((k) => String(S.windows.prompts[k] ?? "").trim()).join(",")]);
     }
     function render() {
@@ -966,6 +971,7 @@ export function installGeiruLayer(ctx) {
         if (S.mode === "motion") renderMotion(); else renderWindows();
         if (fileNote && Date.now() - fileNoteAt < 12000) warn.prepend(Object.assign(el("span", ""), {textContent: fileNote, style: "color:#F4C0D1"}));
         renderSig = signature();
+        drawnWidth = panel.clientWidth;
     }
 
     // ---- keeping things in step ----
@@ -987,6 +993,7 @@ export function installGeiruLayer(ctx) {
 
     function tick() {
         if (!node.graph) return;
+        for (const n of graphNodes(node.graph || app.graph)) if (READS.has(typeOf(n)) || /hybrid/i.test(String(typeOf(n) || ""))) watch(n);
         dropHiddenSockets();
         labelInputs();
         root.classList.toggle("gpide-vue", !!root.closest("[data-node-id]"));   // inside a Nodes 2.0 node
@@ -1043,7 +1050,8 @@ export function installGeiruLayer(ctx) {
     };
     const removed = node.onRemoved;
     node.onRemoved = function () {
-        window.clearInterval(timer);
+        stopListening();
+        window.clearTimeout(widthTimer);
         observer?.disconnect();
         return removed?.apply(this, arguments);
     };
@@ -1070,6 +1078,12 @@ export function installGeiruLayer(ctx) {
     }
     const observer = typeof ResizeObserver === "function" ? new ResizeObserver(() => {
         fitNav();
+        root.classList.toggle("gpide-vue", !!root.closest("[data-node-id]"));   // moved in or out of a Nodes 2.0 node
+        // the window bars are drawn to the panel's width. Width 0 is the node being off screen: nothing to redraw
+        const wide = panel.clientWidth;
+        if (wide > 0 && wide !== drawnWidth && !widthTimer) {
+            widthTimer = window.setTimeout(() => { widthTimer = 0; if (node.graph && S.mode === "windows" && panel.clientWidth > 0 && panel.clientWidth !== drawnWidth) render(); }, 150);
+        }
         // remember a height the user dragged the References panel to
         if (tray && tray.style.height && tray.classList.contains("gpide-open")) {
             const h = Math.round(parseFloat(tray.style.height));
@@ -1101,5 +1115,5 @@ export function installGeiruLayer(ctx) {
     writeState();
     render();
     refreshReferences();
-    const timer = window.setInterval(tick, 500);
+    const stopListening = onSignal(tick);
 }

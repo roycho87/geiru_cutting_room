@@ -1,7 +1,8 @@
 // Geiru Reference To Video: the pink of the other Geiru nodes, and a small box that says
 // what the node is getting from Geiru Prompt.
 import { app } from "../../scripts/app.js";
-import { themeNode } from "./geiru_prompt/geiru_theme.mjs?v=g4";
+import { themeNode } from "./geiru_prompt/geiru_theme.mjs?v=g5";
+import { onSignal, watch } from "./geiru_signals.mjs?v=g1";
 
 const TITLE_PINK = "#c2407a";
 const BODY_PINK = "#6e2347";
@@ -13,9 +14,9 @@ function promptNodeFor(node) {
   const inp = node.inputs?.find((i) => i.name === "prompt");
   const link = inp?.link != null ? g?.links?.[inp.link] : null;
   const src = link ? g.getNodeById?.(link.origin_id) : null;
-  if (src && typeOf(src) === PROMPT) return src;
+  if (src && typeOf(src) === PROMPT) return watch(src);
   const all = (g?._nodes || g?.nodes || []).filter((n) => typeOf(n) === PROMPT);
-  return all.length === 1 ? all[0] : null;
+  return all.length === 1 ? watch(all[0]) : null;
 }
 
 function infoBox(node, describe) {
@@ -60,9 +61,10 @@ function infoBox(node, describe) {
     const [t, l] = describe(node);
     if (t + l !== seen) { seen = t + l; title.textContent = t; line.textContent = l; line.title = l; }
   };
-  const timer = window.setInterval(tick, 700);
+  watch(node);
+  const stopListening = onSignal(tick);
   const removed = node.onRemoved;
-  node.onRemoved = function () { window.clearInterval(timer); return removed?.apply(this, arguments); };
+  node.onRemoved = function () { stopListening(); return removed?.apply(this, arguments); };
   const executed = node.onExecuted;
   node.onExecuted = function (message) {
     const r = executed?.apply(this, arguments);
@@ -108,7 +110,7 @@ app.registerExtension({
       // sends nothing, so it can't be picked
       const wired = (name) => {
         const inp = (this.inputs ?? []).find((i) => i.name === name); if (!inp || inp.link == null) return false;
-        const g = this.graph || app.graph, link = g?.links?.[inp.link], src = link ? g.getNodeById?.(link.origin_id) : null;
+        const g = this.graph || app.graph, link = g?.links?.[inp.link], src = watch(link ? g.getNodeById?.(link.origin_id) : null);
         if (!src) return true;
         if (src.mode === 2 || src.mode === 4) return false;
         return !src.widgets?.find((w) => w.name === "bypass")?.value;
@@ -136,10 +138,10 @@ app.registerExtension({
         return out;
       };
       setTimeout(() => syncSound(), 0);
-      // a Bypass switch being flipped sends no event, so the dropdown is checked a few times a second
-      const node = this, watch = window.setInterval(() => { if (node.graph) syncSound(); }, 700);
+      // a splitter's Bypass switch being flipped sends a signal
+      const node = this, stopSound = onSignal(() => { if (node.graph) syncSound(); });
       const gone = this.onRemoved;
-      this.onRemoved = function () { window.clearInterval(watch); return gone?.apply(this, arguments); };
+      this.onRemoved = function () { stopSound(); return gone?.apply(this, arguments); };
       setTimeout(() => { if (!this._geiruInfo) { this._geiruInfo = true; infoBox(this, which); } }, 0);
       return r;
     };

@@ -7,6 +7,7 @@
 // The voice changer calls TTS Audio Suite's ChatterBox Engine and Unified Voice Changer nodes, by diodiogod (MIT).
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
+import { signal, onSignal, watch } from "./geiru_signals.mjs?v=g1";
 
 const NODE = "GeiruAudioSplitter";
 const COUNTER = "H3ClownShotCounter";
@@ -565,13 +566,13 @@ function linkedShot(node) {
   const inp = node.inputs?.find((i) => i.name === "shot_number");
   if (!inp || inp.link == null) return null;
   const link = app.graph.links?.[inp.link] ?? app.graph.links?.get?.(inp.link);
-  const src = link && app.graph.getNodeById(link.origin_id);
+  const src = watch(link && app.graph.getNodeById(link.origin_id));
   const w = src?.widgets?.find((x) => x.name === "shot_number");
   return w ? +w.value : null;
 }
 // with nothing wired: the Geiru Shot Counter in the workflow, read the way the counter works its number out
 async function counterShot() {
-  const c = (app.graph?._nodes || []).find((n) => n.type === COUNTER && n.mode !== 2 && n.mode !== 4);
+  const c = (app.graph?._nodes || []).find((n) => n.type === COUNTER && watch(n).mode !== 2 && n.mode !== 4);
   if (!c) return null;
   const classic = W(c, "use_classic_counter")?.value !== false;
   if (classic) return +W(c, "shot_number")?.value || 1;
@@ -2164,7 +2165,7 @@ function stop(node) {
   const g = node._gas;
   cancelAnimationFrame(g.raf);
   if (g.node_src) { try { g.node_src.stop(); } catch { } g.node_src = null; }
-  g.playing = -1; g.now.textContent = "";
+  g.playing = -1; g.now.textContent = ""; signal();      // the shot is not followed while it plays: catch up
   if (g.view !== "edit" && !g.committing) g.slim?.();       // the sound changed while it played: let the decoded copy go now
   paint(node);
 }
@@ -2185,7 +2186,7 @@ function play(node, a, b, fixed) {
     g.now.textContent = ed ? "" : (t > dur ? "padding · " : "playing · ") + `clip ${act + 1}`;
     paint(node);
     if (t < b) g.raf = requestAnimationFrame(step);
-    else { g.playing = -1; g.node_src = null; g.now.textContent = ed ? "" : "done"; paint(node); }
+    else { g.playing = -1; signal(); g.node_src = null; g.now.textContent = ed ? "" : "done"; paint(node); }
   };
   g.raf = requestAnimationFrame(step);
 }
@@ -2207,9 +2208,9 @@ app.registerExtension({
       const r = onCreated?.apply(this, arguments);
       this.color = TITLE_PINK; this.bgcolor = BODY_TEAL;
       themeSplitter(this);
-      const node = this, timer = setInterval(() => { if (node.graph) themeSplitter(node); }, 700);
+      const node = this, stopTheme = onSignal(() => { if (node.graph) themeSplitter(node); });
       const removed = this.onRemoved;
-      this.onRemoved = function () { clearInterval(timer); return removed?.apply(this, arguments); };
+      this.onRemoved = function () { stopTheme(); return removed?.apply(this, arguments); };
       for (const n of HIDDEN) hideWidget(W(this, n));
       dropHiddenSockets(this);
       optLabels(this);
@@ -2266,8 +2267,8 @@ app.registerExtension({
   },
 });
 
-// follow the shot: a wired number first, else the Geiru Shot Counter in the workflow
-setInterval(async () => {
+// follow the shot: a wired number first, else the Geiru Shot Counter in the workflow. Looks when a signal comes in.
+onSignal(async () => {
   for (const n of app.graph?._nodes || []) {
     if (n.type !== NODE || !n._gas) continue;
     const g = n._gas;
@@ -2276,4 +2277,4 @@ setInterval(async () => {
     if (s == null) s = how ? 1 : g.shot;
     if ((s !== g.shot || how !== g.shotHow) && g.playing < 0) { g.shot = s; g.shotHow = how; if (g.view !== "edit") paint(n); }
   }
-}, 1500);
+}, 500);

@@ -2,6 +2,8 @@
 // Dark theme: the Geiru look, black panels with pink accents. Light theme: light panels with dark text, and pink only
 // on the title bar and the small accents. Nothing to set: it is read from the theme ComfyUI is showing.
 
+import {themeStamp} from "../geiru_signals.mjs?v=g1";
+
 export const LIGHT_BODY = "#f6f1f3";
 const CLASS = "geiru-light";
 let probe = null;
@@ -21,8 +23,12 @@ function luminance(css) {
     } catch { return null; }
 }
 
+let readAt = -1;
 /** True when ComfyUI is showing a light theme (its own background colour is light). */
 export function isLight() {
+    // worked out once per theme: reading the page's colours makes the browser redo its styles
+    if (readAt === themeStamp() && lastRaw !== null) return light;
+    readAt = themeStamp();
     // ComfyUI's light themes lighten every node (LiteGraph.nodeLightness above 0): the surest sign of a light theme
     const lift = Number(globalThis.LiteGraph?.nodeLightness);
     if (Number.isFinite(lift)) {

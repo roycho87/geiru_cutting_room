@@ -5,7 +5,8 @@
 // carries references forward to the next clip, and can send an older clip's reference to the current one.
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
-import { isLight, themeNode } from "./geiru_prompt/geiru_theme.mjs?v=g4";
+import { isLight, themeNode } from "./geiru_prompt/geiru_theme.mjs?v=g5";
+import { signal, onSignal, watch } from "./geiru_signals.mjs?v=g1";
 import { openTrim, trimLabel } from "./geiru_media_trim.mjs?v=g1";
 
 const NODE = "GeiruMediaLoader";
@@ -224,6 +225,7 @@ function mount(node) {
   function writeState() {
     syncLib();
     if (stateWidget) stateWidget.value = JSON.stringify(M);
+    signal();                         // Geiru Prompt shows these files as tags
     node.graph?.setDirtyCanvas?.(true, true);
   }
 
@@ -240,7 +242,7 @@ function mount(node) {
     return graphNodes(g).find((n) => typeOf(n) === PROMPT) ?? null;
   }
   function follow() {
-    const p = promptNode()?._geiruPrompt;
+    const p = watch(promptNode())?._geiruPrompt;
     if (!p) return { linked: false, mode: "windows", view: 1, chain: null, count: 1 };
     const mode = p.mode();
     return { linked: true, mode, view: Math.max(1, p.view() | 0), chain: mode === "motion" ? p.chain() : null,
@@ -277,7 +279,7 @@ function mount(node) {
   function splitterLinked() {
     const inp = node.inputs?.find((i) => i.name === "audio");
     if (inp?.link == null) return false;
-    const src = splitterSource();
+    const src = watch(splitterSource());
     if (!src) return true;
     if (src.mode === 2 || src.mode === 4) return false;
     if (src.widgets?.find((w) => w.name === "bypass")?.value === true) return false;
@@ -293,7 +295,7 @@ function mount(node) {
   function vLinked() {
     const inp = node.inputs?.find((i) => i.name === "video");
     if (inp?.link == null) return false;
-    const src = vSource();
+    const src = watch(vSource());
     if (!src) return true;
     if (src.mode === 2 || src.mode === 4) return false;
     if (src.widgets?.find((w) => w.name === "bypass")?.value === true) return false;
@@ -917,15 +919,16 @@ function mount(node) {
     setTimeout(() => { readState(); dropHiddenSockets(); render(true); }, 0);
     return r;
   };
-  const timer = window.setInterval(() => {
+  watch(node);
+  const stopListening = onSignal(() => {
     if (!node.graph) return;
     dropHiddenSockets();
     themeNode(node, "#000000", "#6e2347", false);   // light theme: same as the Geiru Context Suite nodes
     if (signature() !== sig) render(true);
-  }, 500);
+  });
   const removed = node.onRemoved;
   node.onRemoved = function () {
-    window.clearInterval(timer);
+    stopListening();
     sizer.disconnect();
     return removed?.apply(this, arguments);
   };

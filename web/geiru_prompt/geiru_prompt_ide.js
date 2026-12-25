@@ -18,8 +18,9 @@ import {
     promptRetentionReplacementQuery,
     promptTokenReplacementQuery,
 } from "./geiru_prompt_completion_core.mjs?v=g1";
-import {installGeiruLayer} from "./geiru_prompt_layer.mjs?v=g12";
-import {isLight, themeNode} from "./geiru_theme.mjs?v=g4";
+import {installGeiruLayer} from "./geiru_prompt_layer.mjs?v=g13";
+import {isLight, themeNode} from "./geiru_theme.mjs?v=g5";
+import {onSignal, watch} from "../geiru_signals.mjs?v=g1";
 import {repairLegacyWidgetWidth} from "./geiru_legacy_widget_width.mjs?v=g1";
 import {
     H3_PROMPT_IDE_SETTING_DEFINITIONS,
@@ -881,7 +882,7 @@ function mountEditor(node) {
         completion:null,
         multi:null,
         multiRendering:false,
-        pollTimer:null,
+        stopListening:null,
     };
     node._geiruPromptIdeState = state;
     let shell;
@@ -1948,7 +1949,7 @@ function mountEditor(node) {
     };
     const removed = node.onRemoved;
     node.onRemoved = function () {
-        if (state.pollTimer != null) window.clearInterval(state.pollTimer);
+        state.stopListening?.();
         state.completion?.destroy();
         state.completion = null;
         delete node._geiruPromptIdeSettingsChanged;
@@ -1976,12 +1977,19 @@ function mountEditor(node) {
         refreshReferences(true);
         refreshEditContext(true, {allowTemplatePrompt:false});
     };
-    state.pollTimer = window.setInterval(() => {
+    // looks when a signal comes in (a wire, a setting, the text changed from outside), never on a timer
+    state.stopListening = onSignal(() => {
+        if (!node.graph) return;
+        watch(node);
+        for (const out of node.outputs ?? []) for (const id of out.links ?? []) {
+            const link = node.graph.links?.[id] ?? node.graph.links?.get?.(id);
+            if (link) watch(node.graph.getNodeById?.(link.target_id));
+        }
         repairLegacyWidgetWidth(domWidget);
         synchronizeWidget();
         refreshReferences(false);
         refreshEditContext(false);
-    }, 500);
+    });
 
     if (nodeType(node) === EDITOR_NODE) {
         installGeiruLayer({
