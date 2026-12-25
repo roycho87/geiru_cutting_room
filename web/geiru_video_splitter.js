@@ -4,6 +4,7 @@
 // Fantastic H3 Prompt Builder media loader, MIT).
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
+import { keeps, keptHeight, followHeight } from "./geiru_panel_height.mjs?v=g1";
 import { signal, onSignal, watch } from "./geiru_signals.mjs?v=g1";
 import { openVideoEditor, viewURL, maskOverlay, savedExtras, savedStrength, savedFit, savedCore } from "./geiru_video_edit.mjs";
 
@@ -831,25 +832,27 @@ function build(node) {
   cv.addEventListener("pointerup", endScrub); cv.addEventListener("pointercancel", endScrub);
   vid.addEventListener("seeked", () => { if (!g.playing) paint(node); });
 
-  const dom = node.addDOMWidget("video_splitter", "GEIRU_VIDEO_SPLITTER", root, { serialize: false, getMinHeight: () => contentHeight(root) ?? 420 });
-  dom.computeSize = (width) => [Math.max(width, MIN_W), contentHeight(root) ?? 420];
+  const dom = node.addDOMWidget("video_splitter", "GEIRU_VIDEO_SPLITTER", root, { serialize: false, getMinHeight: () => keptHeight(root, contentHeight) ?? 420 });
+  dom.computeSize = (width) => [Math.max(width, MIN_W), keptHeight(root, contentHeight) ?? 420];
+  followHeight(node, root, [root, body], contentHeight);
   return g;
 }
 
 const spanOf = (p) => Math.max(p.kept, p.clips.length ? p.clips[p.clips.length - 1].e : 0) || 1;
 
-function contentHeight(root0) {
+const contentHeight = keeps((root0) => {
   const root = root0.querySelector(":scope > .gvs-body") || root0;
   const extra = root === root0 ? 0 : [...root0.children].filter((k) => k !== root && k.style.display !== "none").reduce((a, k) => a + k.offsetHeight + 6, 0);
   const kids = [...root.children].filter((k) => k.style.display !== "none");
   if (!root.isConnected || !root.offsetWidth || !kids.length) return null;
   const h = kids.reduce((a, k) => a + k.offsetHeight, 0);
   return h ? h + 6 * (kids.length - 1) + 10 + extra : null;
-}
+});
 function fit(node) {
   requestAnimationFrame(() => {
+    if (!node._gvs || contentHeight(node._gvs.root) == null) return;       // measured first: computeSize uses the kept height
     const min = node.computeSize?.();
-    if (!min || !node._gvs || contentHeight(node._gvs.root) == null) return;
+    if (!min) return;
     if (Math.abs(node.size[1] - min[1]) > 2 || node.size[0] < MIN_W) {
       node.setSize([Math.max(node.size[0], MIN_W), min[1]]);
       node.setDirtyCanvas?.(true, true);

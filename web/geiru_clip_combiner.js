@@ -7,6 +7,7 @@
 // Buttons follow Geiru Window Director (whose buttons follow NikoDemon80's Motion Context Chain node).
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
+import { keeps, keptHeight, followHeight } from "./geiru_panel_height.mjs?v=g1";
 import { onSignal } from "./geiru_signals.mjs?v=g1";
 
 const NODE = "GeiruClipCombiner";
@@ -426,17 +427,18 @@ function build(node) {
     bComb.disabled = false; bar.classList.remove("busy");
   };
 
-  const dom = node.addDOMWidget("clip_combiner", "GEIRU_CLIP_COMBINER", root, { serialize: false, getMinHeight: () => contentHeight(root) ?? 560 });
-  dom.computeSize = (width) => [Math.max(width, MIN_W), contentHeight(root) ?? 560];
+  const dom = node.addDOMWidget("clip_combiner", "GEIRU_CLIP_COMBINER", root, { serialize: false, getMinHeight: () => keptHeight(root, contentHeight) ?? 560 });
+  dom.computeSize = (width) => [Math.max(width, MIN_W), keptHeight(root, contentHeight) ?? 560];
+  followHeight(node, root, [root], contentHeight, () => fitIfChanged(node));
   return g;
 }
 
-function contentHeight(root) {
+const contentHeight = keeps((root) => {
   const kids = [...root.children].filter((k) => k.style.display !== "none");
   if (!root.isConnected || !root.offsetWidth || !kids.length) return null;
   const h = kids.reduce((a, k) => a + k.offsetHeight, 0);
   return h ? h + 6 * (kids.length - 1) + 10 : null;
-}
+});
 function fitIfChanged(node) {          // a redraw only re-fits the height when the contents got taller or shorter, so dragging the corner isn't fought
   const g = node._gcc, h = contentHeight(g.root);
   if (h == null || h === g.fitH) return;
@@ -444,8 +446,9 @@ function fitIfChanged(node) {          // a redraw only re-fits the height when 
 }
 function fit(node) {
   requestAnimationFrame(() => {
+    if (contentHeight(node._gcc.root) == null) return;       // measured first: computeSize uses the kept height
     const min = node.computeSize?.();
-    if (!min || contentHeight(node._gcc.root) == null) return;
+    if (!min) return;
     if (Math.abs(node.size[1] - min[1]) > 2 || node.size[0] < MIN_W) { node.setSize([Math.max(node.size[0], MIN_W), min[1]]); node.setDirtyCanvas?.(true, true); }
   });
 }

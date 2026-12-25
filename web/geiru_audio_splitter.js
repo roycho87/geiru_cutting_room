@@ -7,6 +7,7 @@
 // The voice changer calls TTS Audio Suite's ChatterBox Engine and Unified Voice Changer nodes, by diodiogod (MIT).
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
+import { keeps, keptHeight, followHeight } from "./geiru_panel_height.mjs?v=g1";
 import { signal, onSignal, watch } from "./geiru_signals.mjs?v=g1";
 
 const NODE = "GeiruAudioSplitter";
@@ -1763,8 +1764,9 @@ function build(node) {
     g.convStop = false; convIdle();
   };
 
-  const dom = node.addDOMWidget("audio_splitter", "GEIRU_AUDIO_SPLITTER", root, { serialize: false, getMinHeight: () => contentHeight(root) ?? 400 });
-  dom.computeSize = (width) => [Math.max(width, minW(node)), contentHeight(root) ?? 400];
+  const dom = node.addDOMWidget("audio_splitter", "GEIRU_AUDIO_SPLITTER", root, { serialize: false, getMinHeight: () => keptHeight(root, contentHeight) ?? 400 });
+  dom.computeSize = (width) => [Math.max(width, minW(node)), keptHeight(root, contentHeight) ?? 400];
+  followHeight(node, root, [root, body], contentHeight);
   if (vcState(node).use !== "original") setVc(node, { use: "original" });
   g.refreshFiles();
   return g;
@@ -1772,13 +1774,13 @@ function build(node) {
 
 const span = (g) => Math.max(g.buf ? g.buf.duration : 0, g.clips.length ? g.clips[g.clips.length - 1].e : 0) || 1;
 
-function contentHeight(root0) {
+const contentHeight = keeps((root0) => {
   const root = root0.querySelector(":scope > .gas-body") || root0, extra = root === root0 ? 0 : [...root0.children].filter((k) => k !== root && k.style.display !== "none").reduce((a, k) => a + k.offsetHeight + 6, 0);
   const kids = [...root.children].filter((k) => k.style.display !== "none");
   if (!root.isConnected || !root.offsetWidth || !kids.length) return null;
   const h = kids.reduce((a, k) => a + k.offsetHeight, 0);
   return h ? h + 6 * (kids.length - 1) + 10 + extra : null;
-}
+});
 function fitIfChanged(node) {          // a redraw only re-fits the height when the contents got taller or shorter, so dragging the corner isn't fought
   const g = node._gas, h = contentHeight(g.root);
   if (h == null || h === g.fitH) return;
@@ -1786,8 +1788,9 @@ function fitIfChanged(node) {          // a redraw only re-fits the height when 
 }
 function fit(node) {
   requestAnimationFrame(() => {
+    if (contentHeight(node._gas.root) == null) return;       // measured first: computeSize uses the kept height
     const min = node.computeSize?.();
-    if (!min || contentHeight(node._gas.root) == null) return;
+    if (!min) return;
     if (Math.abs(node.size[1] - min[1]) > 2 || node.size[0] < minW(node)) {
       node.setSize([Math.max(node.size[0], minW(node)), min[1]]);
       node.setDirtyCanvas?.(true, true);

@@ -32,6 +32,8 @@ PROMPT_NODE = "GeiruPrompt"
 LOADER_NODE = "GeiruMediaLoader"
 PICTURES, VIDEOS, AUDIOS = 9, 3, 3
 MODES = ("windows", "motion")
+PICTURE_EXT = ("png", "jpg", "jpeg", "webp", "bmp", "gif", "avif")
+VIDEO_EXT = ("mp4", "mov", "webm", "mkv", "avi", "m4v")
 
 
 # ---------------------------------------------------------------- shared helpers
@@ -687,10 +689,78 @@ try:
             except Exception:
                 exists = False
             entry = {"exists": exists}
-            if exists and name.lower().rsplit(".", 1)[-1] in ("mp4", "mov", "webm", "mkv", "avi", "m4v"):
+            if exists and name.lower().rsplit(".", 1)[-1] in VIDEO_EXT:
                 entry.update(media_io.probe(name))
             out[name] = entry
         return web.json_response({"files": out})
+
+    # ---- small pictures for the panels: the full-size files are far too heavy to show as thumbnails
+    THUMB = 384
+
+    def _thumb(name, grey):
+        """A small copy of a picture, or of a video's first frame, kept in ComfyUI's temp folder. None if it can't be made."""
+        import hashlib
+        path = media_io.resolve(name)             # refuses anything outside ComfyUI's own folders
+        if not os.path.isfile(path):
+            return None, None
+        st = os.stat(path)
+        key = hashlib.sha1(("%s|%s|%s|%s" % (path, st.st_mtime_ns, st.st_size, THUMB)).encode("utf-8")).hexdigest()
+        d = os.path.join(folder_paths.get_temp_directory(), "geiru_thumbs")
+        out = os.path.join(d, key + ("_grey" if grey else "") + ".webp")
+        if os.path.isfile(out):
+            return path, out
+        try:
+            from PIL import Image, ImageOps
+            if name.lower().rsplit(".", 1)[-1] in VIDEO_EXT:
+                import av
+                with av.open(path) as box:
+                    img = next(box.decode(video=0)).to_image()
+            else:
+                img = Image.open(path)
+                img.draft("RGB", (THUMB * 2, THUMB * 2))
+                img = ImageOps.exif_transpose(img)
+            clear = img.mode in ("RGBA", "LA", "PA") or "transparency" in img.info
+            img = img.convert("RGBA" if clear else "RGB")
+            img.thumbnail((THUMB, THUMB), Image.LANCZOS, reducing_gap=2.0)
+            if grey:
+                img = img.convert("LA" if clear else "L").convert(img.mode)
+            os.makedirs(d, exist_ok=True)
+            tmp = "%s.%s.tmp" % (out, os.urandom(4).hex())
+            img.save(tmp, "WEBP", quality=88)
+            os.replace(tmp, out)
+            return path, out
+        except Exception as e:
+            print("[Geiru Media Loader] no thumbnail for %s: %s" % (name, e))
+            return path, None
+
+    @PromptServer.instance.routes.get("/geiru_media/thumb")
+    async def _geiru_media_thumb(request):
+        import asyncio
+        name = str(request.query.get("file") or "")
+        kind = name.lower().rsplit(".", 1)[-1]
+        if kind not in PICTURE_EXT + VIDEO_EXT:
+            return web.Response(status=404)
+        # right-click > "Open image in new tab": the browser asks for a page, not a picture. Send the original file.
+        if "text/html" in request.headers.get("Accept", ""):
+            try:
+                path = media_io.resolve(name)
+            except Exception:
+                path = ""
+            if not os.path.isfile(path):
+                return web.Response(status=404)
+            from urllib.parse import quote
+            return web.FileResponse(path, headers={"Cache-Control": "no-store", "Vary": "Accept",
+                                    "Content-Disposition": "inline; filename*=UTF-8''" + quote(os.path.basename(path))})
+        try:
+            path, out = await asyncio.get_running_loop().run_in_executor(None, _thumb, name, request.query.get("grey") == "1")
+        except Exception:
+            path = out = None
+        # a picture that can't be shrunk is sent as it is; a video is not
+        if out is None and path and kind in PICTURE_EXT:
+            out = path
+        if out is None:
+            return web.Response(status=404)
+        return web.FileResponse(out, headers={"Cache-Control": "no-cache", "Vary": "Accept"})
 
     # ---- Geiru Prompt: prompt chains kept as plain .txt files in output/geiru_prompts/
     def _chain_dir():

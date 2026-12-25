@@ -82,7 +82,7 @@ const CSS = `
   align-items:center;padding:4px 8px;font-size:11px;color:#555;gap:8px;cursor:pointer;overflow:hidden}
 .gml-wide.on{border:1px solid #d4537e;color:#ddd;cursor:default}
 .gml-wide .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.gml-wide video{width:54px;height:30px;object-fit:cover;border-radius:3px;flex:0 0 auto}
+.gml-wide video,.gml-wide>img{width:54px;height:30px;object-fit:cover;border-radius:3px;flex:0 0 auto}
 .gml-wide audio{height:24px;max-width:120px;flex:0 1 auto}
 .gml-box{border:1px solid #5a2a3c;border-radius:6px;background:#1a1216;padding:6px 9px;font-size:11px}
 .gml-box .t{font-size:9px;letter-spacing:.06em;color:#ed93b1;margin-bottom:3px}
@@ -94,7 +94,8 @@ const CSS = `
 .gml-th span{position:absolute;bottom:0;left:0;right:0;font-size:8px;background:#000b;text-align:center;color:#ddd}
 .gml-th.used{cursor:default;border-color:#333}
 .gml-th.used:hover{border-color:#333}
-.gml-th.used img,.gml-th.used .k{opacity:.3;filter:grayscale(1)}
+.gml-th.used img,.gml-th.used .k{opacity:.3}
+.gml-th.used .k{color:#ccc}
 .gml-th.missing{border-color:#e24b4a;color:#f09595;cursor:default}
 .gml-th .k{position:static;background:none;font-size:9px;line-height:1.15;color:inherit;padding:0 2px;max-height:100%;overflow:hidden;word-break:break-all}
 .gml-th .ck{position:absolute;inset:0;background:none;display:flex;align-items:center;justify-content:center;font-size:20px;color:#fff;text-shadow:0 0 4px #000}
@@ -122,6 +123,7 @@ const CSS = `
 .geiru-light .gml-th{background:#fff;border-color:#d9b7c5;color:#b0346b}
 .geiru-light .gml-th:hover{border-color:#1f1a1c}
 .geiru-light .gml-th.used,.geiru-light .gml-th.used:hover{border-color:#ddd0d6}
+.geiru-light .gml-th.used .k{color:#666}
 .geiru-light .gml-th .ck{color:#1f1a1c;text-shadow:0 0 4px #fff}
 .geiru-light .gml-msg{color:#8a5a00}
 `;
@@ -156,6 +158,15 @@ function viewUrl(file) {
     type: "input",
   });
   return api.apiURL(`/view?${q.toString()}`);
+}
+// a small copy for the panels (a video's first frame): the files themselves can be 4K and 25 MB each
+function thumbUrl(file, grey) {
+  return api.apiURL(`/geiru_media/thumb?${new URLSearchParams({ file, ...(grey ? { grey: 1 } : {}) })}`);
+}
+function thumbImg(file, grey) {
+  const img = document.createElement("img");
+  img.src = thumbUrl(file, grey); img.loading = "lazy"; img.decoding = "async"; img.draggable = false;
+  return img;
 }
 function swallow(root) {
   for (const t of ["pointerdown", "pointerup", "mousedown", "mouseup", "click", "dblclick", "contextmenu", "wheel", "keydown", "keyup"]) {
@@ -337,7 +348,7 @@ function mount(node) {
   function recordsFor(mode, index) {
     return tagged(mode, index).map((t) => ({
       kind: t.kind, ordinal: t.ordinal, token: tokenOf(t),
-      preview: t.kind === "picture" ? viewUrl(t.item.file) : null,
+      preview: t.kind === "picture" ? thumbUrl(t.item.file) : null,
       source: { title: t.vsplitter ? (t.soundtrack ? `${vTitle()} (soundtrack)` : vTitle()) : t.splitter ? splitterTitle() : t.soundtrack ? `${t.item.name} (soundtrack)` : t.item.name },
     }));
   }
@@ -559,7 +570,7 @@ function mount(node) {
           if (Math.hypot(ev.clientX - x0, ev.clientY - y0) < 5) return;
           dragging = { kind, at };
           box.classList.add("lift"); root.classList.add("dragging");
-          const r = box.getBoundingClientRect(), pic = box.querySelector("img");
+          const r = box.getBoundingClientRect(), pic = kind === "picture" ? box.querySelector("img") : null;
           ghost = el("div");
           ghost.style.cssText = `position:fixed;z-index:99999;pointer-events:none;width:${r.width}px;height:${r.height}px;font:11px system-ui,sans-serif`;
           const body = el("div");
@@ -686,7 +697,7 @@ function mount(node) {
         slot.classList.add("on");
         const missing = info[it.file]?.exists === false;
         if (missing) slot.classList.add("missing");
-        else { const img = el("img"); img.src = viewUrl(it.file); img.loading = "lazy"; slot.append(img); }
+        else slot.append(thumbImg(it.file));
         slot.append(badge(it, f));
         const tag = el("span", "gml-tag");
         tag.append(el("span", "", `Picture ${tagOf(it, "picture")?.ordinal ?? i + 1}`), xButton(it, f));
@@ -723,7 +734,11 @@ function mount(node) {
       if (extra) { w.append(el("span", "nm", `Audio ${extra.ordinal} · this clip's audio`), el("span", "gml-src carry", `from ${splitterTitle()}`)); return w; }
       const missing = info[it.file]?.exists === false;
       if (missing) w.classList.add("missing");
-      if (!missing && kind === "video") { const v = el("video"); v.src = viewUrl(it.file); v.muted = true; v.preload = "metadata"; w.append(v); }
+      if (!missing && kind === "video") {
+        const pic = thumbImg(it.file);
+        pic.onerror = () => { const v = el("video"); v.src = viewUrl(it.file); v.muted = true; v.preload = "metadata"; pic.replaceWith(v); };
+        w.append(pic);
+      }
       const t = tagOf(it, kind);
       const label = kind === "video"
         ? `Video ${t?.ordinal ?? index}${it.has_audio ? (it.muted ? " · muted" : " + its sound") : ""} · ${it.name}`
@@ -813,7 +828,7 @@ function mount(node) {
       if (!M.lib.length) strip.append(el("div", "gml-dim gml-drop", "Drop files here to keep them for later. Media you use in a clip shows up here too."));
       for (const it of M.lib) {
         const th = el("div", "gml-th"), used = have.has(idOf(it)), missing = info[it.file]?.exists === false;
-        if (it.kind === "picture" && !missing) { const img = el("img"); img.src = viewUrl(it.file); img.loading = "lazy"; th.append(img); }
+        if (it.kind === "picture" && !missing) th.append(thumbImg(it.file, used));     // already used: a grey one
         else th.append(el("span", "k", `${it.kind === "video" ? "🎬" : it.kind === "audio" ? "🎵" : "🖼"} ${it.name || it.file}`));
         if (used) {
           th.classList.add("used");
@@ -872,9 +887,12 @@ function mount(node) {
   }
   const sizer = new ResizeObserver(() => { if (root.clientWidth !== wide) { wide = root.clientWidth; fit(); } });     // width only: height is what fit() sets
   sizer.observe(root);
+  // the panel got taller or shorter: measured then, not on every redraw of the canvas
+  const heights = new ResizeObserver(() => { const was = tall; if (measure() && tall !== was) node.setDirtyCanvas?.(true, true); });
+  heights.observe(inner);
 
   const domWidget = node.addDOMWidget("geiru_media_panel", "geiru-media", root, {
-    serialize: false, hideOnZoom: false, getMinHeight: () => { measure(); return Math.max(300, tall + 6); },
+    serialize: false, hideOnZoom: false, getMinHeight: () => Math.max(300, tall + 6),
   });
   domWidget.serialize = false;
   node.setSize([Math.max(node.size?.[0] || 0, 600), Math.max(node.size?.[1] || 0, 520)]);
@@ -929,7 +947,7 @@ function mount(node) {
   const removed = node.onRemoved;
   node.onRemoved = function () {
     stopListening();
-    sizer.disconnect();
+    sizer.disconnect(); heights.disconnect();
     return removed?.apply(this, arguments);
   };
 
