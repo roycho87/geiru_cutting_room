@@ -13,6 +13,8 @@ How the mask is cleaned, grown and fitted to H3 (fit_mask) does what drozbay's M
 and "Mask To Latent Space" do (https://github.com/drozbay/MaskVidExperiments, GPL-3.0), with the settings Roy's MiniMax
 workflow had on them as the defaults (Latent mask settings on the Mask tab). A layer's or the combined mask's own grow
 comes before it.
+The depth maps are made with Rowan3D's H3Depth (https://github.com/Rowan3D/H3Depth, GPL-3.0), which has to be installed:
+geiru_video_depth.py.
 
 The splitters' latents go into Geiru Reference To Video (its video splitter / audio splitter inputs), which puts them
 into the latent on its way to the sampler.
@@ -23,6 +25,7 @@ import hashlib
 import json
 import math
 import os
+import sys
 import threading
 import time
 from fractions import Fraction
@@ -36,6 +39,7 @@ import comfy.model_management as mm
 
 from . import geiru_media_io as media_io
 from . import geiru_video_mask as vmask
+from . import geiru_video_depth as vdepth
 
 FPS = 24
 WHO = "Geiru Video Splitter"
@@ -57,6 +61,7 @@ FIT = {"clean": ("shrink_grow", ["shrink_grow", "components", "off"]), "shrink":
        "grow_direction": ("both", ["both", "forward", "backward", "chunks"]), "spatial": ("max", ["max", "min", "mean", "nearest"]),
        "temporal": ("max", ["max", "min", "mean", "first", "last"])}
 H3_CHUNK = 5                              # latent frames in one of the H3 VAE's chunks
+MODIFIED = ("masked video", "depth map")    # what the modified_video output can send
 EDGE_FRAMES = 8                           # extra frames read around each piece of an export
 FILLS = {"grey": (0.5, 0.5, 0.5), "black": (0.0, 0.0, 0.0), "white": (1.0, 1.0, 1.0),
          "green": (0.0, 1.0, 0.0), "blue": (0.0, 0.0, 1.0)}
@@ -464,7 +469,7 @@ def mask_cells(state, pix, size, L):
     frame the mask touches, 0 everywhere else, never in between. Returns (cells [1, 1, T, h/16, w/16] times the mask strength, the same without
     the strength, pixel frames per latent frame).
     A layered mask is used as saved. An older mask is grown and turned inside out here, from the one grow / invert
-    setting it was saved with. (Feather only softens the masked_video's fills. A feather saved with an older mask is not used here.)"""
+    setting it was saved with. (Feather only softens the modified_video output's fills. A feather saved with an older mask is not used here.)"""
     tw, th = size
     counts, fit = latent_counts(L), fit_settings(state)
     if layered(state):
@@ -477,7 +482,7 @@ def mask_cells(state, pix, size, L):
 
 
 def video_areas(state, load, size, n, counts=None, pad=0):
-    """The masked_video's fills for n frames: [(area float [n, H, W], fill settings)], bottom first. `load(file)`
+    """The modified_video output's fills for n frames: [(area float [n, H, W], fill settings)], bottom first. `load(file)`
     gives a saved mask's pixels for these frames. With `counts` (a clip) the blocks follow the latent's frames, as
     the sampler re-makes them; without (a whole-video export) they are worked out frame by frame. `pad` = `load` gives
     this many frames more on each side, so the mask is fitted the same across the pieces an export is made in."""
@@ -522,7 +527,7 @@ def video_areas(state, load, size, n, counts=None, pad=0):
 
 def soften(area, px):
     """[n, H, W] 0/1 -> the same with a soft edge `px` wide around it: solid inside, fading out outside. Only for the
-    masked_video's fills."""
+    modified_video output's fills."""
     half = int(px // 2)
     if half <= 0:
         return area
@@ -714,17 +719,19 @@ class GeiruVideoSplitter:
     CATEGORY = "Geiru Cutting Room"
     DESCRIPTION = ("Load one long video, trim, crop and mask it in the Edit screen, split it into overlapping H3-length "
                    "clips, and send out the clip for the current shot: as a clean video, as a video with the masked area "
-                   "filled, and as an audio-video latent whose masked area MiniMax re-makes. Use the node's buttons to "
+                   "filled or as its depth map, and as an audio-video latent whose masked area MiniMax re-makes. Use the node's buttons to "
                    "edit, split and save; ComfyUI's Run only sends out the current shot's clip. With nothing wired to "
                    "shot_number it uses the Geiru Shot Counter in the workflow. Always 24 fps. "
-                   "Masking follows Adudeguyman's Fantastic H3 Prompt Builder.")
+                   "Masking follows Adudeguyman's Fantastic H3 Prompt Builder. Depth maps are made with Rowan3D's H3Depth.")
     RETURN_TYPES = ("VIDEO", "VIDEO", "INT", "LATENT", "MASK")
-    RETURN_NAMES = ("base_video", "masked_video", "frame_count", "av_latent", "mask")
+    RETURN_NAMES = ("base_video", "modified_video", "frame_count", "av_latent", "mask")
     OUTPUT_TOOLTIPS = (
         "What it is: this shot's clip, clean, with its sound, at 24 fps. The last clip holds its last frame to the full length.\n"
         "Connect to: the Geiru Media Loader's video splitter input, or anything that takes VIDEO.",
-        "What it is: the same clip with the masked area filled (the mask fill picked in the Edit screen: a colour, or blurred).\n"
-        "Connect to: the Geiru Media Loader's video splitter input, when the reference should not show what is being replaced.",
+        "What it is: the same clip changed, as picked under modified_video output on the node: with the masked area filled (a colour, or "
+        "blurred), or as its depth map (built beforehand on the Depth tab).\n"
+        "Connect to: the Geiru Media Loader's video splitter input, when the reference should not show what is being replaced, or "
+        "should only show the shapes and the movement.",
         "What it is: the clip's length in frames (5 + 17n at 24 fps).\n"
         "Connect to: the length (frames) input of the node that makes the video latent, so the lengths match.",
         "What it is: this shot's clip as an audio-video latent, made with the VAEs picked on the node. The picture is kept "
@@ -781,6 +788,9 @@ class GeiruVideoSplitter:
                 "context_overlap": ("INT", {"forceInput": True,
                                             "tooltip": "Optional. The overlap in frames, wired from the same number as Geiru Context's head "
                                                        "frames. It replaces overlap_frames; the number arrives when you press Run."}),
+                "modified_output": (list(MODIFIED), {"socketless": True, "default": MODIFIED[0],
+                                    "tooltip": "What the modified_video output sends out. masked video: the clip with the masked areas filled "
+                                               "in. depth map: the clip's depth map, built beforehand on the Depth tab."}),
             },
             "hidden": {"prompt": "PROMPT", "unique_id": "UNIQUE_ID"},
         }
@@ -791,7 +801,7 @@ class GeiruVideoSplitter:
 
     def run(self, edit_state, video_vae, audio_vae, clip_seconds, overlap_frames, number_of_clips, split_name,
             size_limit="H3 standard", shot_number=None, bypass=False, prompt=None, unique_id=None,
-            context_overlap=None, **kw):
+            context_overlap=None, modified_output=MODIFIED[0], **kw):
         wired = {}                                 # numbers wired in replace the node's own; the panel is told so it can match
         if kw.get("clip_frames") is not None and int(kw["clip_frames"]) > 0:
             clip_seconds = int(kw["clip_frames"]) / FPS
@@ -813,6 +823,9 @@ class GeiruVideoSplitter:
             shot, how = (found, "Geiru Shot Counter") if found is not None else (1, "no counter found, using 1")
         limit = size_limit != "as set in Edit"
         t = time.perf_counter()
+        depth = None                               # read first: a missing depth map stops the run before anything else is done
+        if modified_output == MODIFIED[1] and output_wired(prompt, unique_id, 1):
+            depth = vdepth.clip_frames(state, clip_seconds, overlap_frames, number_of_clips, shot, limit)
         frames, audio, has_sound, pix, c = build_clip(state, clip_seconds, overlap_frames, number_of_clips, shot, limit)
         size = c["size"]
         def load(file):                                # a saved mask's pixels for this clip (None = the latent mask)
@@ -828,7 +841,9 @@ class GeiruVideoSplitter:
             if not bool(hard.any()) or not bool(cells.any()):       # nothing masked, or strength 0
                 cells = hard = None
         mask = cells_to_frames(cells, counts, size, L) if cells is not None else torch.zeros((L, size[1], size[0]), dtype=torch.float32)
-        if layered(state):
+        if depth is not None:
+            masked = depth
+        elif layered(state):
             masked = paint_fills(frames, video_areas(state, load, size, L, counts))
         elif hard is not None:
             masked = fill_frames(frames, cells_to_frames(hard, counts, size, L), state)
@@ -847,7 +862,7 @@ class GeiruVideoSplitter:
                    (", sound kept" if kept_sound else ", sound made fresh")
         print(f"[{WHO}] shot {shot} ({how}) -> clip {shot} of {len(c['clips'])}: {c['s']:.2f}-{c['e']:.2f}s of the kept "
               f"video, {L} frames at {size[0]}x{size[1]}" + (f", last {c['pad']:.2f}s holds the last frame" if c["pad"] > 0.005 else "")
-              + note + f" ({time.perf_counter() - t:.1f}s)")
+              + (", modified_video: depth map" if depth is not None else "") + note + f" ({time.perf_counter() - t:.1f}s)")
         return {"ui": {"geiru_shot": [shot], "geiru_wired": [wired]},
                 "result": (make_video(frames, audio if has_sound else None), make_video(masked, audio if has_sound else None), L, av, mask)}
 
@@ -927,7 +942,7 @@ def clips_folder(split_name):
 
 
 def masked_clip(state, frames, pix, c, limit):
-    """A clip's frames with the masked areas filled in, exactly as the masked_video output gives them."""
+    """A clip's frames with the masked areas filled in, exactly as the modified_video output gives them."""
     L, size = frames.shape[0], c["size"]
 
     def load(file):
@@ -946,9 +961,9 @@ def masked_clip(state, frames, pix, c, limit):
 
 def split_and_save(b, progress):
     """Every clip as an mp4 with its sound, in output/prepped_video/<split_name>/. With `masked`, the clips have the
-    masked areas filled in (the masked_video output) and go to output/prepped_video/<split_name>_masked/."""
+    masked areas filled in (the modified_video output) and go to output/prepped_video/<split_name>_masked/. With `depth`, their depth maps, to <split_name>_depth/."""
     state = parse_state(b.get("state"))
-    masked = bool(b.get("masked"))
+    masked, deep = bool(b.get("masked")), bool(b.get("depth"))
     if masked and not state.get("mask"):
         raise ValueError("There is no saved mask yet. Press Apply these Changes first.")
     limit = b.get("size_limit") != "as set in Edit"
@@ -956,13 +971,15 @@ def split_and_save(b, progress):
     t0, t1 = kept_range(state, info)
     secs, ov, cnt = float(b.get("clip_seconds") or 10), int(b.get("overlap_frames") or 0), int(b.get("number_of_clips") or 0)
     clips, L = layout(t1 - t0, secs, ov, cnt)
-    d = clips_folder((b.get("split_name") or "clips") + ("_masked" if masked else ""))
+    d = clips_folder((b.get("split_name") or "clips") + ("_depth" if deep else "_masked" if masked else ""))
     os.makedirs(d, exist_ok=True)
     out = []
     for i in range(1, len(clips) + 1):
         progress(i - 1, len(clips))
         frames, audio, has_sound, pix, c = build_clip(state, secs, ov, cnt, i, limit)
-        if masked:
+        if deep:
+            frames = vdepth.clip_frames(state, secs, ov, cnt, i, limit)
+        elif masked:
             frames = masked_clip(state, frames, pix, c, limit)
         fn = os.path.join(d, f"clip_{i:03d}.mp4")
         write_video(fn, (frames[k:k + 32] for k in range(0, L, 32)), c["size"], audio if has_sound else None)
@@ -992,7 +1009,7 @@ def _whole(state, limit, progress, paint=None, step=5.0):
 
 def export_video(b, progress):
     """The whole kept video as one file: 'base' = clean (for masking elsewhere), 'preview' = the mask drawn on it,
-    'masked' = the masked area filled in, like the masked_video output."""
+    'masked' = the masked area filled in, like the modified_video output, 'depth' = its depth map."""
     state = parse_state(b.get("state"))
     kind = b.get("kind") or "base"
     limit = b.get("size_limit") != "as set in Edit"
@@ -1000,7 +1017,7 @@ def export_video(b, progress):
     t0, t1 = kept_range(state, info)
     size = out_size(state, info, limit)
     stem = safe_name(os.path.splitext(os.path.basename(str(state["file"]).split(" [")[0]))[0])[:60]
-    path = _unique(os.path.join(folder_paths.get_output_directory(), EXPORT_DIR, f"{stem}_{'mask_preview' if kind == 'preview' else 'masked' if kind == 'masked' else 'base'}.mp4"))
+    path = _unique(os.path.join(folder_paths.get_output_directory(), EXPORT_DIR, f"{stem}_{'mask_preview' if kind == 'preview' else kind if kind in ('masked', 'depth') else 'base'}.mp4"))
     paint = None
     if kind == "masked":
         if not state.get("mask"):
@@ -1035,7 +1052,9 @@ def export_video(b, progress):
             audio = {**audio, "waveform": to_stereo(audio["waveform"].float())}
         except Exception as e:
             print(f"[{WHO}] export: couldn't read the sound ({e}); the file is silent.")
-    write_video(path, _whole(state, limit, progress, paint), size, audio)
+    source = vdepth.whole(state, float(b.get("clip_seconds") or 10), int(b.get("overlap_frames") or 0), int(b.get("number_of_clips") or 0),
+                          limit, progress) if kind == "depth" else _whole(state, limit, progress, paint)
+    write_video(path, source, size, audio)
     return {"file": path, "width": size[0] // 2 * 2, "height": size[1] // 2 * 2, "seconds": round(t1 - t0, 2)}
 
 
@@ -1267,6 +1286,8 @@ def clear_previews(keep=()):
             n, size = n + 1, size + b
         except OSError:                                        # being read right now
             left += 1
+    dn, db = vdepth.clear_views()                              # and the small copies of the depth maps
+    n, size = n + dn, size + db
     return {"ok": True, "removed": n, "mb": round(size / 1e6, 1), "kept": left}
 
 
@@ -1281,6 +1302,9 @@ def list_videos():
             if fn.lower().endswith(VIDEO_EXT) and os.path.isfile(os.path.join(d, fn)):
                 out.append((f"{sub}/{fn}" if sub else fn) + " [input]")
     return out
+
+
+vdepth.S = sys.modules[__name__]                              # the depth maps use this file's clip layout and framing
 
 
 # ---------------------------------------------------------------- routes
@@ -1314,7 +1338,22 @@ try:
             return web.Response(status=204)
         return web.Response(body=png, content_type="image/png", headers={"Cache-Control": "max-age=600"})
 
+    async def _depth_frame(request):
+        q = request.rel_url.query
+        try:
+            jpg = await asyncio.to_thread(vdepth.frame_jpg, q.get("key", ""), q.get("file", ""), int(q.get("i", "0")))
+        except Exception:
+            jpg = None
+        if jpg is None:
+            return web.Response(status=204)
+        return web.Response(body=jpg, content_type="image/jpeg", headers={"Cache-Control": "max-age=600"})
+
     routes.get(ROUTE + "/mask_frame")(_mask_frame)
+    routes.get(ROUTE + "/depth_frame")(_depth_frame)
+    routes.post(ROUTE + "/sam")(_json(lambda b: vmask.keep_sam(b.get("keep"))))
+    routes.post(ROUTE + "/depth_info")(_json(vdepth.info))
+    routes.get(ROUTE + "/depth_status")(_json(lambda b: vdepth.status()))
+    routes.post(ROUTE + "/depth_delete")(_json(lambda b: vdepth.delete(parse_state(b.get("state")))))
     routes.post(ROUTE + "/describe")(_json(lambda b: {"ok": True, "item": describe(str(b.get("file") or ""))}))
     routes.post(ROUTE + "/preview")(_json(lambda b: {"ok": True, **preview_video(str(b.get("file") or ""))}))
     routes.post(ROUTE + "/clear_previews")(_json(lambda b: clear_previews([str(f) for f in (b.get("keep") or [])])))
@@ -1332,9 +1371,9 @@ try:
         str(b.get("clip") or ""), str(b.get("alpha") or ""), float(b.get("start") or 0), float(b.get("end") or 0),
         rotate=int(b.get("rotate") or 0), mirror=bool(b.get("mirror")), crop=b.get("crop"), invert=bool(b.get("invert")),
         threshold=float(b.get("threshold") or 0.5), grow=int(b.get("grow") or 0))}))
-    routes.post(ROUTE + "/split")(_json(lambda b: _start("saving the masked clips" if b.get("masked") else "splitting and saving the clips", lambda p: split_and_save(b, p))))
+    routes.post(ROUTE + "/split")(_json(lambda b: _start("saving the depth clips" if b.get("depth") else "saving the masked clips" if b.get("masked") else "splitting and saving the clips", lambda p: split_and_save(b, p))))
     routes.post(ROUTE + "/export")(_json(lambda b: _start(
-        "saving the mask preview" if b.get("kind") == "preview" else "exporting the masked video" if b.get("kind") == "masked" else "exporting the video", lambda p: export_video(b, p))))
+        "saving the mask preview" if b.get("kind") == "preview" else "exporting the masked video" if b.get("kind") == "masked" else "exporting the depth video" if b.get("kind") == "depth" else "exporting the video", lambda p: export_video(b, p))))
     routes.get(ROUTE + "/job")(_json(lambda b: {"ok": True, **{k: _job[k] for k in ("running", "label", "error", "result", "done", "total")}}))
     routes.post(ROUTE + "/clips_saved")(_json(lambda b: {"ok": True, "exists": os.path.isdir(clips_folder(b.get("split_name") or "clips")),
                                                         "folder": clips_folder(b.get("split_name") or "clips")}))
@@ -1355,8 +1394,10 @@ except Exception as _e:                                       # no server (tests
 NODE_CLASS_MAPPINGS = {
     "GeiruVideoSplitter": GeiruVideoSplitter,
     **vmask.NODE_CLASS_MAPPINGS,
+    **vdepth.NODE_CLASS_MAPPINGS,
 }
 NODE_DISPLAY_NAME_MAPPINGS = {
     "GeiruVideoSplitter": "Geiru Video Splitter",
     **vmask.NODE_DISPLAY_NAME_MAPPINGS,
+    **vdepth.NODE_DISPLAY_NAME_MAPPINGS,
 }

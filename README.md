@@ -8,7 +8,7 @@ ComfyUI nodes for making long MiniMax H3 videos, shot by shot or window by windo
 | **Geiru Media Loader** | Holds the reference pictures, videos and audio for each clip or window. |
 | **Geiru Reference To Video** | MiniMax H3 Reference To Video, fed by the two nodes above. One conditioning per window. |
 | **Geiru Audio Splitter** | Load, record, edit and split one long audio track into H3-length clips, one per shot. |
-| **Geiru Video Splitter** | Load one long video, trim, crop and mask it, and split it into H3-length clips, one per shot, for video-to-video edits. |
+| **Geiru Video Splitter** | Load one long video, trim, crop and mask it or turn it into depth maps, and split it into H3-length clips, one per shot, for video-to-video edits. |
 | **Geiru Clip Combiner** | Joins your finished shot videos back into one video, with the overlaps cut out and the sound blended at every seam. |
 
 ---
@@ -28,7 +28,7 @@ Then install its Python libraries with ComfyUI's own Python (ComfyUI Manager and
 pip install -r ComfyUI/custom_nodes/geiru_cutting_room/requirements.txt
 ```
 
-No other node packs are needed. The Video Splitter's Auto Mask uses the SAM 3 nodes built into ComfyUI: put a SAM 3.1 checkpoint in `models/checkpoints` and pick it in the Mask tab. Separate (Demucs), Transcribe (Whisper) and the voice changer (ChatterBox) are built in. Each downloads its model the first time you use it. The voice changer also uses ChatterBox weights you already have in `models/TTS/chatterbox/English/`, if TTS Audio Suite put them there.
+No other node packs are needed, except for depth maps (see [Depth](#depth--depth)). The Video Splitter's Auto Mask uses the SAM 3 nodes built into ComfyUI: put a SAM 3.1 checkpoint in `models/checkpoints` and pick it in the Mask tab. Separate (Demucs), Transcribe (Whisper) and the voice changer (ChatterBox) are built in. Each downloads its model the first time you use it. The voice changer also uses ChatterBox weights you already have in `models/TTS/chatterbox/English/`, if TTS Audio Suite put them there.
 
 **Optional:** **[Geiru Context Suite](https://github.com/roycho87/geiru_context_suite)**. The nodes here work with its Hybrid Windows, Save / Load Latent, Chain and Shot Counter: the Audio Splitter reads the shot number from the Geiru Shot Counter by itself, and Geiru Save Latent saves each clip's prompt and reference links from Geiru Prompt.
 
@@ -100,7 +100,7 @@ Holds the reference files for each clip or window: up to 9 pictures, 3 videos an
 - **A video as an audio reference:** drop a video in the audio section and only its sound is used, with an Audio tag and no Video tag. Its thumbnail there is darkened with a waveform on top. A video with no sound can't go there.
 - A file that was moved or deleted is marked "file missing".
 - `audio splitter` (optional): this clip's audio from Geiru Audio Splitter. It becomes the first audio reference. When the Audio Splitter is bypassed (its bypass switch, or the node itself), its audio is left out.
-- `video splitter` (optional): this shot's clip from Geiru Video Splitter (its `base_video` or `masked_video` output). It becomes Video 1. When the Video Splitter is bypassed it is left out.
+- `video splitter` (optional): this shot's clip from Geiru Video Splitter (its `base_video` or `modified_video` output). It becomes Video 1. When the Video Splitter is bypassed it is left out.
 - **Mute (🔊):** every video card has a mute button. A muted video is sent as a picture reference only, without its sound.
 - **Trim (✂):** every video and audio card has a ✂ button that opens a trim popup. Drag the two handles (or type start and end, or press `[` and `]` at the playhead) to keep only part of the file. Space plays the kept part, the mouse wheel zooms, and audio shows a waveform. The card then shows the kept part (on a narrow node the ✂ turns pink instead; hover over it to see the part), and the popup warns when it is under 2 or over 15 seconds, the reference lengths MiniMax H3 was trained on. A trim belongs to the clip or window you're looking at, and new clips copy it with the file; a trimmed video's own sound is trimmed with it.
 
@@ -241,17 +241,19 @@ Runs Whisper on the full audio and on each clip by itself. It runs in the backgr
 
 Load one long video, trim, crop and mask it, and split it into H3-length clips. Each time ComfyUI runs, it gives out the clip for the current shot. It's the Audio Splitter's partner for video-to-video edits: mask the part of the picture MiniMax should re-make, and the rest of the picture is kept.
 
-The trim, crop and mask editor is from **[Adudeguyman](https://github.com/Adudeguyman/ComfyUI-Fantastic-MiniMaxH3-PromptBuilder)**'s Fantastic MiniMax H3 Prompt Builder. How the mask is cleaned, grown and fitted to MiniMax H3's latent follows **[drozbay](https://github.com/drozbay/MaskVidExperiments)**'s MaskVidExperiments (Mask Cleanup and Mask To Latent Space).
+The trim, crop and mask editor is from **[Adudeguyman](https://github.com/Adudeguyman/ComfyUI-Fantastic-MiniMaxH3-PromptBuilder)**'s Fantastic MiniMax H3 Prompt Builder. How the mask is cleaned, grown and fitted to MiniMax H3's latent follows **[drozbay](https://github.com/drozbay/MaskVidExperiments)**'s MaskVidExperiments (Mask Cleanup and Mask To Latent Space). The depth maps are made with **[Rowan3D](https://github.com/Rowan3D/H3Depth)**'s H3Depth.
 
 ## How it works
 1. Press **Load file** (or click the file row, or drop a video on it).
 2. Set the clip length and overlap, the same way as on the Audio Splitter. The timeline shows every clip. Drag on the pictures to scrub, click a numbered box to play that clip.
-3. Press **✂ Edit** to trim, crop, rotate or mirror, and **◐ Mask** to mark what MiniMax should re-make. While you drag either end of the kept part, the picture shows its first and last frame side by side.
+3. Press **✂ Edit** to trim, crop, rotate or mirror, and **◐ Mask** to mark what MiniMax should re-make. **◩ Depth** builds depth maps of the clips. While you drag either end of the kept part, the picture shows its first and last frame side by side.
 4. Wire `av_latent` into Geiru Reference To Video's `video splitter` input and press **Run**. The node finds the shot number from the **Geiru Shot Counter**, or you can wire a number into `shot_number`.
 
 **Split and save** writes every clip to `output/prepped_video/<split name>/`, and **Copy folder path** copies the path of that folder. **Export base video** saves the whole kept video as one clean file. **Save edit** and **Load edit** keep an edit under a name.
 
-**Small previews:** the node plays a small copy of your video, which keeps the browser light. ComfyUI makes it the first time you load a video, and the node plays the full video until it's ready. **✂ Edit** and **◐ Mask** always open the full video, and your clips are always made from the full video. The copies are kept in `input/geiru_video/previews/`. **Clear cache** deletes them, except for the videos loaded now. It doesn't touch your videos, masks, saved edits or clips.
+**Small previews:** the node plays a small copy of your video, which keeps the browser light. ComfyUI makes it the first time you load a video, and the node plays the full video until it's ready. **✂ Edit** and **◐ Mask** always open the full video, and your clips are always made from the full video. The copies are kept in `input/geiru_video/previews/`. **Clear cache** deletes them, except for the videos loaded now. It doesn't touch your videos, masks, depth maps, saved edits or clips.
+
+**What you see:** the checkboxes under the picture (on the node, next to **Play all**) pick what is shown: **video**, **latent mask**, **masked video** and **depth map**, in any mix. What isn't made yet is greyed out. With the video or depth map on, the fills are see-through, so you can see what's behind them. This only changes the preview, not what the node sends out.
 
 ## Size
 Geiru Reference To Video's width and height set the size of the clips. When the workflow runs, the video is cropped to that shape and resized to that size. Nothing is stretched.
@@ -285,10 +287,11 @@ The mask is built from layers, newest on top. **Add** puts a layer's area into t
   - **Run on:** Whole video, This clip, or From here to the end. A partial run only changes the clips that run. The clips under the timeline show which ones those are.
   - **resize longest to** shrinks the video before SAM looks at it. The mask is still saved at full size.
   - While it runs the button is a **Stop** button.
+  - SAM stays loaded while the Edit screen is open, so running it again is quick. Closing the screen unloads it.
 - **Ellipse, rectangle and polygon** shapes, with keyframes.
 - **Brush** to paint or erase.
 - **Upload alpha mask:** a black-and-white mask video made in another program. Press **Export base video** first and draw your mask on that file, so it lines up.
-- **Layer settings:** each layer has its own **grow** (widens it), **feather** (softens the edge of its fill in `masked_video`; it doesn't change what MiniMax re-makes), **fill holes**, **invert** and **mask fill** (the colour that covers it in `masked_video`). **goes to** picks where the layer counts: **both**, **latent mask only** (re-made by MiniMax, `masked_video` stays clean there) or **masked video only** (covered in `masked_video`, kept by MiniMax).
+- **Layer settings:** each layer has its own **grow** (widens it), **feather** (softens the edge of its fill in the masked video; it doesn't change what MiniMax re-makes), **fill holes**, **invert** and **mask fill** (the colour that covers it in the masked video). **goes to** picks where the layer counts: **both**, **latent mask only** (re-made by MiniMax, the masked video stays clean there) or **masked video only** (covered in the masked video, kept by MiniMax).
 - **Mask settings** apply on top of the layers, to the whole mask: grow, feather, fill holes, invert, one mask fill for every layer, and **strength** (100% = fully re-made, lower keeps part of the original). All start at no effect, strength at 100%. **grow** is added on top of the grow in Latent mask settings.
 - The preview colours: **cyan** is your mask, **green** is what your grow added, **magenta** is what the latent grow adds. A mask saved before 1.5.5 shows its grow in cyan too, until you Apply it again.
 - The preview draws each layer with its own settings. While playing it can be a frame or two off on long videos; when you stop, it shows the exact frame.
@@ -297,6 +300,27 @@ The mask is built from layers, newest on top. **Add** puts a layer's area into t
 - **Remove mask from video** takes the saved mask off (your layers stay, and Apply puts it back). **Delete all layers** clears the layers (the saved mask stays until you Apply).
 
 Undo and Redo are buttons. The editor doesn't use Ctrl+Z, because that belongs to ComfyUI.
+
+## Depth (◩ Depth)
+Turns the clips into depth maps, near bright and far dark, so the reference only shows shapes and movement. They're made with **[Rowan3D](https://github.com/Rowan3D/H3Depth)**'s H3Depth, which runs on MiniMax H3 itself.
+
+**What you need** (only for depth):
+- The [H3Depth](https://github.com/Rowan3D/H3Depth) node pack in `custom_nodes`.
+- Its depth LoRA in `models/loras` and its depth head in `models/depth_heads`. Both are on [Hugging Face](https://huggingface.co/Rowan3D/H3Depth); read the license there first.
+- A MiniMax H3 Ref2VA model, and the **fp16** H3 video VAE. The int8 VAE isn't supported for depth.
+
+**How to use it**
+1. Press **◩ Depth**, pick the clips and press **Build depth**. It goes through ComfyUI's queue, and the time it will take is shown before you start.
+2. Set **modified_video output** on the node to **depth map**.
+3. Wire `modified_video` into Geiru Media Loader's `video splitter` input and press **Run**.
+
+- **Depth is built once and saved**, in `input/geiru_video/depth/`, so a run doesn't wait for it. If the clip's depth isn't built, the run stops and tells you.
+- Clips next to each other are built in one pass, which keeps their brightness steadier. Clips built at different times can differ a little.
+- Each clip is saved as it finishes. **Stop** only loses the one in progress.
+- **needs a rebuild** shows up when you change the crop, rotation, mirror, size, motion detail or models. Moving the start usually needs one too. Changing the clip length or overlap doesn't.
+- **size:** same as the clips, or smaller and much faster. **motion detail:** how finely small, fast things are followed. **invert:** near is dark; no rebuild needed.
+- **Export depth video** and **Export depth clips** save them as files. **Delete depth files** frees the disk space.
+- The depth models are unloaded when the build is done.
 
 ## Inputs
 
@@ -311,7 +335,7 @@ Undo and Redo are buttons. The editor doesn't use Ctrl+Z, because that belongs t
 | Output | What it is | Connect to |
 |---|---|---|
 | base_video | This shot's clip with every change except the mask (trim, crop, size), with its sound, at 24 fps. Called `video` before 1.5.0; old workflows keep their wires | Geiru Media Loader's `video splitter` input, or anything that takes VIDEO |
-| masked_video | The same clip with the masked areas filled, each in its layer's mask fill | Geiru Media Loader's `video splitter` input, when the reference shouldn't show what is being replaced |
+| modified_video | The same clip, changed. **modified_video output** on the node picks how: **masked video** (the masked areas filled, each in its layer's mask fill) or **depth map**. Called `masked_video` before 1.5.16; old workflows keep their wires | Geiru Media Loader's `video splitter` input, when the reference shouldn't show what is being replaced, or should only show shapes and movement |
 | frame_count | The clip's length in frames | The length input of your video latent node |
 | av_latent | The clip as an H3 audio-video latent. The masked area is re-made, the rest is kept | Geiru Reference To Video's `video splitter` input |
 | mask | The area the sampler re-makes | Anything that takes MASK |
@@ -397,6 +421,7 @@ The upscaler is in the [Geiru Context Suite](https://github.com/roycho87/geiru_c
 - **[Adudeguyman](https://github.com/Adudeguyman/ComfyUI-Fantastic-MiniMaxH3-PromptBuilder)**: the trim, crop and mask editor, the layer mask, Auto Mask and the latent mask are from Fantastic MiniMax H3 Prompt Builder (MIT).
 - **[drozbay](https://github.com/drozbay/MaskVidExperiments)**: how the mask is cleaned, grown and fitted to H3's latent (Latent mask settings) follows Mask Cleanup and Mask To Latent Space from his MaskVidExperiments (GPL-3.0).
 - **[hyukudan](https://github.com/hyukudan/comfyui-video-resolution)**: the size row's aspect ratios, megapixels and rounding follow his Kirei ComfyUI Video Resolution node (MIT).
+- **[Rowan3D](https://github.com/Rowan3D/H3Depth)**: the depth maps are made with his H3Depth (GPL-3.0) and its models. It's installed separately; none of its code or models are in this pack.
 - **SAM 3.1** by Meta does the Auto Mask, through ComfyUI's own SAM 3 nodes. Its weights come under the [SAM License](https://github.com/facebookresearch/sam3/blob/main/LICENSE).
 
 **Geiru Clip Combiner**

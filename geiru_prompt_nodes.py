@@ -248,7 +248,7 @@ class GeiruMediaLoader:
                 "audio": ("AUDIO", {"tooltip": "Shown as 'audio splitter (optional)'. Optional. This clip's audio from Geiru Audio Splitter. It becomes the "
                                                "first standalone <Audio> reference of every clip."}),
                 "video": ("VIDEO", {"tooltip": "Shown as 'video splitter (optional)'. Optional. This shot's clip from Geiru Video Splitter (its video "
-                                               "or masked_video output). It becomes <Video 1> of every clip, with its sound, unless "
+                                               "or modified_video output). It becomes <Video 1> of every clip, with its sound, unless "
                                                "that is muted on its card."}),
             },
         }

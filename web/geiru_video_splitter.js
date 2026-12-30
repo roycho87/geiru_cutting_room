@@ -7,7 +7,8 @@ import { api } from "../../scripts/api.js";
 import { copyText } from "./geiru_copy.mjs?v=g1";
 import { keeps, keptHeight, followHeight } from "./geiru_panel_height.mjs?v=g1";
 import { signal, onSignal, watch } from "./geiru_signals.mjs?v=g1";
-import { openVideoEditor, viewURL, maskOverlay, savedExtras, savedStrength, savedFit, savedCore } from "./geiru_video_edit.mjs";
+import { openVideoEditor, viewURL, maskOverlay, savedStrength, savedFit, savedCore, savedFills, fillAlpha, keepSam } from "./geiru_video_edit.mjs?v=d3";
+import { DepthView, ViewChecks, depthInfo, H3DEPTH } from "./geiru_video_depth.mjs?v=d3";
 
 const NODE = "GeiruVideoSplitter";
 const SIDE_NODES = {};
@@ -20,7 +21,8 @@ const PURPLE = "#140828";          // the Video Splitter: dark purple body
 const BLACK = "#000000";           // the audio side, like the Audio Splitter
 const LIGHT_BODY = "#6e2347";      // ComfyUI light theme: the Geiru Context Suite's body colour
 const MIN_W = 500;
-const HIDDEN = ["edit_state", "video_vae", "audio_vae", "clip_seconds", "overlap_frames", "number_of_clips", "split_name", "size_limit", "bypass"];
+const HIDDEN = ["edit_state", "video_vae", "audio_vae", "clip_seconds", "overlap_frames", "number_of_clips", "split_name", "size_limit", "bypass", "modified_output"];
+const DEPTH_OUT = "depth map";
 const VIDEO_RE = /\.(mp4|mov|mkv|webm|m4v|avi)$/i;
 
 const CSS = `.gvs{display:flex;flex-direction:column;gap:6px;color:#ece4ff;font:11px/1.3 sans-serif;width:100%;box-sizing:border-box;padding:0 0 4px;}
@@ -59,6 +61,7 @@ const CSS = `.gvs{display:flex;flex-direction:column;gap:6px;color:#ece4ff;font:
 .gvs-cropbox{position:absolute;border:1.5px dashed #F4C0D1;box-shadow:0 0 0 2000px rgba(0,0,0,.62);pointer-events:none;box-sizing:border-box;}
 .gvs-b.snapoff{opacity:.55;cursor:default;}
 .gvs-b.gvs-snap{white-space:pre-line !important;flex:0 0 auto;width:100%;height:auto;min-height:24px;white-space:normal;line-height:1.25;padding:3px 6px;box-sizing:border-box;}
+.gvs-checks.gvd-checks{display:flex;flex:1 1 0;min-width:0;flex-wrap:wrap;gap:4px 12px;justify-content:flex-start;align-items:center;}
 .gvs-vtag{position:absolute;left:3px;bottom:3px;padding:1px 5px;border-radius:3px;background:#D4537E;color:#fff;font:10px sans-serif;pointer-events:none;}
 .gvs-b{cursor:pointer;border:1px solid #7347d6;background:#2a1650;color:#ece4ff;border-radius:4px;height:24px;padding:0 6px;font:11px sans-serif;flex:1;white-space:nowrap;}
 .gvs-b:hover{background:#3d2175;border-color:#b794ff;}
@@ -422,7 +425,9 @@ function build(node) {
   dz.title = "How the mask is fitted to MiniMax H3 follows his MaskVidExperiments (Mask To Latent Space)"; dz.style.color = "#ED93B1";
   const kr = el("a", null, "hyukudan"); kr.href = "https://github.com/hyukudan/comfyui-video-resolution"; kr.target = "_blank"; kr.rel = "noopener noreferrer";
   kr.title = "The size row works like his Kirei ComfyUI Video Resolution node (MIT)"; kr.style.color = "#ED93B1";
-  credit.append(a, " (the trim, crop and mask editor), ", dz, " (how the mask is fitted to H3), ", kr, " (Kirei sizes)");
+  const rw = el("a", null, "Rowan3D"); rw.href = H3DEPTH; rw.target = "_blank"; rw.rel = "noopener noreferrer";
+  rw.title = "The depth maps are made with his H3Depth (GPL-3.0), which has to be installed"; rw.style.color = "#ED93B1";
+  credit.append(a, " (the trim, crop and mask editor), ", dz, " (how the mask is fitted to H3), ", kr, " (Kirei sizes), ", rw, " (H3Depth depth maps)");
   const say = (t) => { msg.textContent = t || ""; };
   g.say = say;
   const changed = () => { node.setDirtyCanvas?.(true, true); sync(node); };
@@ -488,18 +493,24 @@ function build(node) {
   const sizeLabel = el("span", null, ""); sizeLabel.style.color = "inherit";
   const limRow = wRow("clip size", wrap(sizeLabel, inLimit), "The size of the clips. H3 standard: kept inside MiniMax H3's standard picture area (768 x 1344, about one megapixel). as set in Edit: only the Edit screen's size setting applies (bigger clips need much more VRAM). Always 24 fps.");
 
+  const inMod = sel("modified_output", "", "150px"), modNote = el("span", null, ""); modNote.style.color = "inherit";
+  const modChanged = inMod.onchange;              // the viewer goes along with what is sent out
+  inMod.onchange = () => { if (node.properties) delete node.properties.gvs_view; modChanged(); };
+  const modRow = wRow("modified_video output", wrap(modNote, inMod), "What the modified_video output sends out. masked video: the clip with the masked areas filled in. depth map: the clip's depth map. The depth map has to be built first, on the Depth tab.");
+
   // --- buttons
   const btn = (t, tip, cls) => { const b = el("button", "gvs-b" + (cls ? " " + cls : ""), t); b.title = tip; return b; };
   const bLoad = btn("Load file", "Pick a video from your computer. You can also drag one onto the file row.");
   const bEdit = btn("✂ Edit", "Open the Edit screen: trim the front and the end, crop, turn, mirror and size the video.");
   const bMask = btn("◐ Mask", "Open the Edit screen on its Mask tab: mark the part of the video MiniMax re-makes (Auto Mask with SAM, shapes, brush, or an uploaded mask video).");
+  const bDepth = btn("\u25e9 Depth", "Open the Edit screen on its Depth tab: build depth maps of the clips before you run, and check them. Made with Rowan3D's H3Depth.");
   const bSplit = btn("Split and save", "Cut every clip and save them to output/prepped_video/<split_name>/ as mp4 files with their sound. (Run doesn't need this: it cuts the clip for the current shot by itself.)", "pk");
   const bExport = btn("Export base video", "Save the whole kept video as ONE clean file (no mask), not split, trimmed, cropped and sized as it is now. Goes to output/geiru_video_exports/.");
   const bSessLoad = btn("Load edit", "Bring back an edit you saved earlier: the video, its trim, crop and size, the mask and its layers, and the clip settings.");
   const bSessSave = btn("Save edit", "Save the edit as it is now, under a name, so you can come back to it later (Load edit). Saved in input/geiru_video/sessions/.");
   const bOpen = btn("Copy folder path", "Copy the path of the folder Split and save wrote this split's clips to. Paste it in your file manager's address bar. Greyed out until the clips have been split and saved."); bOpen.disabled = true;
   const bClear = btn("Clear cache", "Delete the small preview copies this node made of your videos (input/geiru_video/previews/). The video loaded now keeps its copy. Your videos, masks, saved edits and clips aren't touched, and a copy is made again when you next load that video.");
-  const mainBtns = el("div", "gvs-row"); mainBtns.append(bLoad, bEdit, bMask, bSplit, bOpen);
+  const mainBtns = el("div", "gvs-row"); mainBtns.append(bLoad, bEdit, bMask, bDepth, bSplit, bOpen);
   const sessRow = el("div", "gvs-row"); sessRow.append(bSessLoad, bSessSave, bExport, bClear);
   const bSnap = btn("⤢ Snap to the video's aspect ratio", "", "");
   bSnap.onclick = () => {
@@ -588,16 +599,17 @@ function build(node) {
     new ResizeObserver(() => { cancelAnimationFrame(rq); rq = requestAnimationFrame(() => { if (node._gvs) paint(node); }); }).observe(cv);
   }
   const view = el("div", "gvs-view"); const vid = el("video"); vid.muted = false; vid.playsInline = true; vid.preload = "metadata"; const vtag = el("span", "gvs-vtag", "◐ mask"); vtag.style.display = "none"; view.append(vid, vtag); view.style.display = "none";
-  const tlRow = el("div", "gvs-row"); tlRow.style.marginTop = "4px";
+  const tlRow = el("div", "gvs-row"); tlRow.style.cssText = "margin-top:4px;align-items:center;";
   const bPlay = btn("▶ Play all", "Play the kept video from the playhead (from the start when the playhead is at an end). Drag on the pictures to scrub. Click a numbered box to play one clip.", "sm");
   const bStop = btn("■", "Stop", "sm");
-  const now = el("span", "gvs-msg", ""); now.style.cssText = "flex:1;text-align:right;";
+  const now = el("span", "gvs-msg", ""); now.style.cssText = "display:none;";
   tlRow.append(bPlay, bStop, now);
   // the preview sits in its own small window at the left; the facts about the split and the timeline fill the rest
-  const vbox = el("div", "gvs-vbox"); vbox.append(view, bSnap); vbox.style.display = "none";   // the snap button sits under the preview
+  const vbox = el("div", "gvs-vbox"); const checks = new ViewChecks((k, on) => { node.properties = node.properties || {}; node.properties.gvs_view = { ...viewOf(node), [k]: on }; showView(node); });
+  checks.el.classList.add("gvs-checks"); tlRow.prepend(checks.el); vbox.append(view, bSnap); vbox.style.display = "none";   // the snap button sits under the preview
   const info = el("div", "gvs-info"), cells = {};
   for (const [key, label] of [["clips", "clips"], ["overlap", "overlap"], ["run", "this run"], ["size", "clip size"],
-                              ["head", "playhead"], ["mask", "mask"], ["kept", "kept"], ["last", "last clip"]]) {
+                              ["head", "playhead"], ["mask", "mask"], ["kept", "kept"], ["last", "last clip"], ["depth", "depth"]]) {
     const v = el("span", "v", "–"); cells[key] = v; info.append(el("span", "k", label), v);
   }
   cells.run.classList.add("pk");
@@ -614,13 +626,13 @@ function build(node) {
   byRow.append(byBox, el("span", null, "Bypass"), byNote);
   const body = el("div", "gvs-body");
   const mainView = el("div", "gvs-col"); mainView.style.gap = "6px";
-  mainView.append(grid, vvRow, avRow, limRow, mainBtns, sessRow, dialRow, sess, bar, fileLine, list);   // the file row sits right above the timeline, like the Audio Splitter's
+  mainView.append(grid, vvRow, avRow, limRow, modRow, mainBtns, sessRow, dialRow, sess, bar, fileLine, list);   // the file row sits right above the timeline, like the Audio Splitter's
   body.append(mainView, tlPn);
   g.syncBypass = () => { const on = !!W(node, "bypass")?.value; byBox.checked = on; body.classList.toggle("off", on); byNote.textContent = on ? "bypassed: nothing is sent out" : ""; if (on) stop(); };
   byBox.onchange = () => { const w = W(node, "bypass"); if (w) w.value = byBox.checked; g.syncBypass(); node.setDirtyCanvas?.(true, true); };
   root.append(credit, byRow, body, msg);
   swallow(root);
-  Object.assign(g, { arSel, mpIn, mpWrap, dW, dH, whWrap, lockAr, lockMp, rdSel, rdWrap, dialRow, bSnap, cropBox, strip, vtag, vbox, cells, bMask, root, inSec, inOv, inName, inVVae, inAVae, inLimit, secLabel, nLabel, sizeLabel, nm, meta, cv, vid, view, now, out, bar, body });
+  Object.assign(g, { checks, inMod, modNote, arSel, mpIn, mpWrap, dW, dH, whWrap, lockAr, lockMp, rdSel, rdWrap, dialRow, bSnap, cropBox, strip, vtag, vbox, cells, bMask, root, inSec, inOv, inName, inVVae, inAVae, inLimit, secLabel, nLabel, sizeLabel, nm, meta, cv, vid, view, now, out, bar, body });
 
   // --- loading a video
   const loadFile = async (annotated) => {
@@ -667,7 +679,7 @@ function build(node) {
   };
 
   // --- the Edit screen
-  const openEdit = (mask) => {
+  const openEdit = (tab) => {
     const st = getState(node);
     if (!st.file) { say("Load a video first."); return; }
     stop();
@@ -684,15 +696,20 @@ function build(node) {
           .filter(([a2, b2]) => b2 > a2);
       },
       upload: (file, sub) => upload(file, sub),
-      exportVideo: (kind, tell) => runJob("/export", { state: { ...item, target: sendState(node).target }, kind, size_limit: settings(node).size_limit }, tell,
+      exportVideo: (kind, tell) => runJob("/export", { state: { ...item, target: sendState(node).target }, kind, ...settings(node) }, tell,
         (r) => `Saved ${r.file} (${r.width}×${r.height}, ${r.seconds} s).`),
-      exportClips: (_kind, tell) => runJob("/split", { state: { ...item, target: sendState(node).target }, ...settings(node), masked: true }, tell,
-        (r) => `Saved ${r.count} masked clips of ${r.frames} frames to ${r.folder}.`),
+      exportClips: (kind, tell) => runJob("/split", { state: { ...item, target: sendState(node).target }, ...settings(node), [kind === "depth" ? "depth" : "masked"]: true }, tell,
+        (r) => `Saved ${r.count} ${kind === "depth" ? "depth" : "masked"} clips of ${r.frames} frames to ${r.folder}.`),
       onClose: () => sync(node),
-    }, { mask });
+      depthBody: (it) => ({ state: { ...it, target: sendState(node).target }, ...settings(node) }),
+      onDepth: (depth) => { setState(node, { ...getState(node), depth: { ...depth } }); sync(node); },
+      depthChanged: () => { g.depthSig = ""; sync(node); },
+      sendsDepth: () => W(node, "modified_output")?.value === DEPTH_OUT,
+    }, { tab });
   };
-  bEdit.onclick = () => openEdit(false);
-  bMask.onclick = () => openEdit(true);
+  bEdit.onclick = () => openEdit("trim");
+  bMask.onclick = () => openEdit("mask");
+  bDepth.onclick = () => openEdit("depth");
 
   // --- jobs: Split and save, Export
   async function runJob(path, bodyObj, tell, done) {
@@ -935,6 +952,68 @@ async function makeThumbs(node, attempt = 0) {
   }
 }
 
+/** Which clips have a depth map, asked again only when something it depends on changed: for the "modified_video output"
+ *  row and the depth fact, and for showing the depth in the viewer when the node sends it out. */
+async function syncDepth(node) {
+  const g = node._gvs, st = getState(node), p = plan(node), on = W(node, "modified_output")?.value === DEPTH_OUT;
+  if (!st.file || !p?.clips.length) { g.depthSig = ""; g.depthInfo = null; showDepth(node); return; }
+  const state = sendState(node), s = settings(node);
+  const sig = JSON.stringify([st.file, st.trim, st.crop, st.mirror, st.rotate, st.resize, state.target, st.depth, s, on]);
+  if (sig === g.depthSig) { showDepth(node); return; }
+  g.depthSig = sig;
+  let d = null; try { d = await depthInfo({ state, ...s, view: true }); } catch { }
+  if (g.dead || g.depthSig !== sig) return;
+  if (!d?.ok) { g.depthSig = ""; g.depthInfo = null; } else g.depthInfo = d;       // (asked again at the next change)
+  showDepth(node);
+}
+function showDepth(node) {
+  const g = node._gvs, d = g.depthInfo, on = W(node, "modified_output")?.value === DEPTH_OUT;
+  const real = (d?.status || []).filter((s) => s !== "past"), built = real.filter((s) => s === "built").length, stale = real.filter((s) => s === "stale").length;
+  const all = real.length > 0 && built === real.length;
+  const txt = !real.length ? "" : all ? "all built" : stale ? `${stale} need${stale === 1 ? "s" : ""} a rebuild` : built ? `${built} of ${real.length} built` : "none";
+  const C = g.cells.depth; C.textContent = txt || "\u2013"; C.title = all || !real.length ? txt : `Depth maps: ${txt}. Press \u25e9 Depth to build them.`;
+  g.modNote.textContent = !on || !real.length ? "" : all ? "depth built" : built || stale ? `depth: ${txt}` : "no depth built yet: press \u25e9 Depth";
+  g.modNote.style.color = on && real.length && !all ? "#ffb45e" : "inherit";
+  showView(node);
+}
+
+/** What the viewer shows: picked with the checkboxes under it and saved with the workflow. Until then it follows the
+ *  modified_video output. */
+function viewOf(node) {
+  return node.properties?.gvs_view || (W(node, "modified_output")?.value === DEPTH_OUT ? { depth: true } : { video: true, mask: true });
+}
+function showView(node) {
+  const g = node._gvs, st = getState(node), d = g.depthInfo, turned = ((+st.rotate || 0) % 360) !== 0;
+  const no = "There is no mask on this video yet (\u25d0 Mask).", side = "Not shown here while the video is turned. The Edit screen shows it.";
+  const v = g.checks.set(viewOf(node), {
+    mask: !st.mask || st.mask_info?.hit === 0 ? no : turned ? side : "",
+    fill: !savedFills(st).length ? no : turned ? side : "",
+    depth: d?.segs?.length ? "" : "No depth map has been built for this video yet (\u25e9 Depth).",
+  });
+  g.shown = v;
+  if (turned && v.depth) v.video = false;            // the viewer's video isn't turned, the depth map is
+  g.vid.style.opacity = v.video ? "" : "0";
+  if (v.depth && !g.depthView) {
+    g.depthView = new DepthView(g.vid, g.view, viewURL);
+    g.depthView.onSync = () => { const t = g.shown?.depth && !g.depthView?.shown ? "no depth here yet" : ""; if (g.vtag.textContent !== t) g.vtag.textContent = t; g.vtag.style.display = t ? "" : "none"; };
+  }
+  if (!v.depth && g.depthView) { g.depthView.drop(); g.depthView = null; }
+  if (!v.depth) g.vtag.style.display = "none";
+  if (g.depthView) {
+    if (g.view.children[1] !== g.depthView.wrap) g.vid.after(g.depthView.wrap);       // under the mask and the crop frame
+    g.depthView.placeIn(turned ? null : d.crop, !!st.mirror);
+    g.depthView.set(d); g.depthView.look({ on: true, invert: !!st.depth?.invert, opacity: v.video ? 0.55 : 1 });
+  }
+  if (g.maskLayer) {
+    const solid = v.mask && !v.video && !v.fill && !v.depth, sig = [v.mask, v.fill, solid, fillAlpha(v), g.maskLayer.lookSig].join();
+    if (g.maskLayer.viewSig !== sig) {
+      g.maskLayer.viewSig = sig;
+      g.maskLayer.setLook?.({ ...g.maskLayer.base, extras: [], output: v.fill ? savedFills(st) : null, tint: v.mask, solid, fillAlpha: fillAlpha(v) });
+      g.maskLayer.show(v.mask || v.fill);
+    }
+  }
+}
+
 /** The masked stretch on the kept timeline, in seconds: [from, to], or null with no mask. */
 function maskSpan(node, p) {
   const st = getState(node); if (!st.mask || !p) return null;
@@ -1011,7 +1090,7 @@ function sync(node) {
   const set = (i, v) => { if (document.activeElement !== i) i.value = v; };
   const L = clipFrames(s.clip_seconds), m3 = L % 3 === 0;
   set(g.inSec, secTxt(L)); set(g.inOv, s.overlap_frames); set(g.inName, s.split_name);
-  set(g.inVVae, W(node, "video_vae")?.value ?? "none"); set(g.inAVae, W(node, "audio_vae")?.value ?? "none"); set(g.inLimit, s.size_limit);
+  set(g.inVVae, W(node, "video_vae")?.value ?? "none"); set(g.inAVae, W(node, "audio_vae")?.value ?? "none"); set(g.inLimit, s.size_limit); set(g.inMod, W(node, "modified_output")?.value ?? "masked video");
   const linked = (nm) => node.inputs?.some((i) => i.name === nm && i.link != null);
   const fIn = linked("clip_frames"), oIn = linked("context_overlap");      // wired numbers take over, like on the Audio Splitter
   g.inSec.disabled = fIn; g.inSec.style.opacity = fIn ? ".55" : ""; g.inOv.disabled = oIn; g.inOv.style.opacity = oIn ? ".55" : "";
@@ -1086,7 +1165,6 @@ function sync(node) {
   } else g.cropRect = null;
   if (g.cropBox.parentNode !== g.view) g.view.append(g.cropBox);
   g.bMask.classList.toggle("masked", !!st.mask); g.bMask.textContent = st.mask ? "◐ Mask ✓" : "◐ Mask";
-  g.vtag.style.display = st.mask ? "" : "none";
   const size = outSize(node);
   g.sizeLabel.textContent = size ? `width ${size[0]} × height ${size[1]} · ${(size[0] * size[1] / 1e6).toFixed(2)} MP · 24 fps` : "";
   if (st.file) {
@@ -1114,7 +1192,7 @@ function sync(node) {
     const lookSig = [growPx, size?.[0], keptW, !!st.mask_invert, layered, st.mask, (st.mask_video || []).map((v) => v.file + v.fill + v.colour).join(), savedStrength(st), savedFit(st).grow, st.mask_core?.file].join("|");
     if (g.maskLayer && g.maskLayer.lookSig !== lookSig) {
       g.maskLayer.lookSig = lookSig;
-      g.maskLayer.setLook?.(layered ? { invert: false, expansion: true, grow: 0, frameW: size ? size[0] / keptW : 0, extras: savedExtras(st), strength: savedStrength(st), fit: +savedFit(st).grow, core: savedCore(st) }
+      g.maskLayer.base = (layered ? { invert: false, expansion: true, grow: 0, frameW: size ? size[0] / keptW : 0, strength: savedStrength(st), fit: +savedFit(st).grow, core: savedCore(st) }
         : { invert: !!st.mask_invert, expansion: !st.mask_invert, grow: st.mask_invert ? 0 : growPx, frameW: size ? size[0] / keptW : 0 });
     }
     if (!g.playing && g.vid.paused && p) {            // the viewer shows the frame under the playhead (also after a new trim)
@@ -1148,6 +1226,7 @@ function sync(node) {
     g.out.textContent = st.file ? "The overlap must be smaller than the clip." : "";
   }
   makeThumbs(node);
+  syncDepth(node);
   paint(node);
   fit(node);
 }
@@ -1155,6 +1234,7 @@ function sync(node) {
 // ------------------------------------------------------------------ register
 app.registerExtension({
   name: "geiru.video_splitter",
+  setup() { keepSam(false); },                       // a page refresh closes the Edit screen without saying so
   async beforeRegisterNodeDef(nodeType, nodeData) {
     if (SIDE_NODES[nodeData.name]) {                 // Geiru Video Repair (charcoal): pink title, plain widgets
       const dark = SIDE_NODES[nodeData.name] === "charcoal" ? CHARCOAL : BLACK;
@@ -1198,6 +1278,10 @@ app.registerExtension({
       const r = onConfigure?.apply(this, arguments);
       // the first output was called "video"; a saved workflow still has that name on it
       const o0 = this.outputs?.[0]; if (o0 && o0.name === "video") { o0.name = "base_video"; if (o0.label === "video") delete o0.label; if (o0.localized_name === "video") o0.localized_name = "base_video"; }
+      // and the second one "masked_video"
+      const o1 = this.outputs?.[1]; if (o1 && o1.name === "masked_video") { o1.name = "modified_video"; if (o1.label === "masked_video") delete o1.label; if (o1.localized_name === "masked_video") o1.localized_name = "modified_video"; }
+      // a workflow saved before modified_output existed has the panel's empty value in that place
+      const mo = W(this, "modified_output"); if (mo && !["masked video", DEPTH_OUT].includes(mo.value)) mo.value = "masked video";
       prep(this);
       if (this._gvs) { this._gvs.born = Date.now(); setTimeout(signal, LOAD_MS + 100); this._gvs.rowMatched = false; this._gvs.syncBypass(); this._gvs.thumbKey = ""; sync(this); this._gvs.checkClips(); }
       return r;
@@ -1210,7 +1294,7 @@ app.registerExtension({
     const onRemoved = nodeType.prototype.onRemoved;
     nodeType.prototype.onRemoved = function () {
       const g = this._gvs;
-      if (g) { g.dead = true; try { g.vid.pause(); g.vid.removeAttribute("src"); g.vid.load(); } catch { } try { g.maskLayer?.detach(); } catch { } g.maskLayer = null; g.thumbs = []; }
+      if (g) { g.dead = true; try { g.vid.pause(); g.vid.removeAttribute("src"); g.vid.load(); } catch { } try { g.maskLayer?.detach(); } catch { } g.maskLayer = null; g.thumbs = []; g.depthView?.drop(); g.depthView = null; }
       return onRemoved?.apply(this, arguments);
     };
     const onExecuted = nodeType.prototype.onExecuted;

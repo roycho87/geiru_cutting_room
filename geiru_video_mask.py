@@ -15,6 +15,7 @@ Geiru changes:
 """
 
 import json
+import threading
 import math
 import os
 import uuid
@@ -422,6 +423,47 @@ def _fit(masks, h, w):
     return masks
 
 
+# SAM is held here between Auto Mask runs, so running again after moving a dot is quick, and let go when the Edit screen
+# closes. (Loaded by ComfyUI's Load Checkpoint in the queue it stayed in memory until ComfyUI ran short of it.)
+_sam = {"name": "", "model": None, "clip": None, "keep": False, "busy": False}
+_sam_lock = threading.Lock()
+
+
+def _get_sam(name):
+    if _sam["name"] != name or _sam["model"] is None:
+        _drop_sam()
+        import nodes
+        model, clip = nodes.CheckpointLoaderSimple().load_checkpoint(name)[:2]
+        _sam.update(name=name, model=model, clip=clip)
+    return _sam["model"], _sam["clip"]
+
+
+def _drop_sam():
+    had = _sam["model"] is not None
+    _sam.update(name="", model=None, clip=None)
+    if had:
+        import gc
+        gc.collect()
+        print("[Geiru Video Splitter] SAM was let go of")
+    return had
+
+
+def keep_sam(keep):
+    """The Edit screen says whether Auto Mask may be used again. Not any more: SAM goes, or right after the run that is
+    using it."""
+    with _sam_lock:
+        _sam["keep"] = bool(keep)
+        dropped = False if keep or _sam["busy"] else _drop_sam()
+    if dropped:
+        try:
+            from server import PromptServer
+            if not PromptServer.instance.prompt_queue.get_tasks_remaining():      # a generation that runs looks after its own memory
+                mm.soft_empty_cache()
+        except Exception:
+            pass
+    return {"ok": True, "dropped": dropped}
+
+
 class GeiruVideoObjectMask:
     CATEGORY = "Geiru Cutting Room/internal"
     DESCRIPTION = (
@@ -437,8 +479,7 @@ class GeiruVideoObjectMask:
     def INPUT_TYPES(cls):
         return {
             "required": {
-                "model": ("MODEL", {"tooltip": "SAM 3.1, from Load Checkpoint."}),
-                "clip": ("CLIP", {"tooltip": "SAM 3.1's text encoder, from the same Load Checkpoint."}),
+                "ckpt": ("STRING", {"default": "", "tooltip": "The SAM 3.1 checkpoint's name in models/checkpoints."}),
                 "video": ("STRING", {"default": "", "tooltip": "The video file, e.g. geiru_video/clip.mp4 [input]."}),
                 "text": ("STRING", {"default": "", "tooltip": "What to find, e.g. woman. Commas for several."}),
                 "points": ("STRING", {"default": "", "tooltip": "Clicked points as JSON."}),
@@ -472,7 +513,20 @@ class GeiruVideoObjectMask:
     def IS_CHANGED(cls, **kwargs):
         return float("nan")
 
-    def run(self, model, clip, video, text, points, start=0.0, end=0.0, threshold=0.5, max_objects=0,
+    def run(self, ckpt, **kw):
+        with _sam_lock:
+            _sam["busy"] = True
+        try:
+            model, clip = _get_sam(ckpt)
+            return self.find(model, clip, **kw)
+        finally:
+            model = clip = None
+            with _sam_lock:
+                _sam["busy"] = False
+                if not _sam["keep"]:
+                    _drop_sam()
+
+    def find(self, model, clip, video, text, points, start=0.0, end=0.0, threshold=0.5, max_objects=0,
             mode="replace", base="", every_frame=False, clips="", object_indices="", rotate=0, sam_size=0, run_clips=""):
         try:
             import comfy_extras.nodes_sam3 as sam3
@@ -781,9 +835,9 @@ def compose_layers(clip, layers, start=0.0, end=0.0, fill=False, rotate=0, frame
     turned frame and Geiru's per-layer settings.
 
     Every layer carries its own grow, feather, fill holes, invert and mask fill, and says where it goes (`to`):
-    "both", "latent" (the mask the sampler gets) or "video" (the masked_video output). So this writes
+    "both", "latent" (the mask the sampler gets) or "video" (the modified_video output). So this writes
     - the latent mask (the returned info, as before),
-    - `video`: the masked_video's fills, bottom first, one mask per fill; where layers overlap the top one wins.
+    - `video`: the modified_video output's fills, bottom first, one mask per fill; where layers overlap the top one wins.
       `blocks` = filled as whole blocks, like the latent re-makes it (layers that go to both).
       `feather` = the soft edge around that fill, in clip pixels. The latent mask never gets one: it is on or off.
     `frame_w` is the uncropped frame's width in clip pixels, so grow means pixels of the clip.
