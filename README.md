@@ -259,7 +259,7 @@ The trim, crop and mask editor is from **[Adudeguyman](https://github.com/Adudeg
 Geiru Reference To Video's width and height set the size of the clips. When the workflow runs, the video is cropped to that shape and resized to that size. Nothing is stretched.
 
 - The preview shows what will be cropped: the kept part has a dashed outline and the rest is darkened.
-- **Snap to the video's aspect ratio** (under the preview) sets Geiru Reference To Video to your video's shape at the megapixels set in the size row.
+- **Snap to video** (under the preview) sets Geiru Reference To Video to your video's aspect ratio at the megapixels set in the size row.
 - The size row works like the Kirei Video Resolution node: pick an **aspect ratio**, type the **megapixels**, and pick the **rounding** (floor, nearest or ceil). The width and height follow, in steps of 32. For example, 16:9 at 0.50 MP on ceil gives 960×544.
 - You can also type the **width** and **height**. The aspect ratio then changes to the closest one in the list, or to **custom** when none is close. Changing the megapixels always keeps the shape, on custom too.
 - The two **locks** decide what happens when you change the width or height:

@@ -154,6 +154,7 @@ const CSS = `.gvs{display:flex;flex-direction:column;gap:6px;color:#ece4ff;font:
 .geiru-light .gvs-sep{background:#d9b7c5;}
 .gvs-strip{display:flex;gap:8px;align-items:stretch;}
 .gvs-strip canvas.tl{width:100%;height:120px;display:block;border-radius:4px;background:#0a0416;cursor:pointer;touch-action:none;}
+.gvs-vbox>.gvs-snap{width:0;min-width:100%;box-sizing:border-box;white-space:pre-line;overflow-wrap:anywhere;}   /* never wider than the picture */
 .gvs-vbox{flex:0 0 auto;display:flex;flex-direction:column;gap:4px;padding:5px;border:1.5px solid #D4537E;border-radius:6px;background:#1c0d36;}
 .gvs-view{position:relative;width:213px;height:196px;border-radius:4px;overflow:hidden;background:#000;}
 .gvs-tcol{flex:1;min-width:0;display:flex;flex-direction:column;gap:6px;}
@@ -512,7 +513,7 @@ function build(node) {
   const bClear = btn("Clear cache", "Delete the small preview copies this node made of your videos (input/geiru_video/previews/). The video loaded now keeps its copy. Your videos, masks, saved edits and clips aren't touched, and a copy is made again when you next load that video.");
   const mainBtns = el("div", "gvs-row"); mainBtns.append(bLoad, bEdit, bMask, bDepth, bSplit, bOpen);
   const sessRow = el("div", "gvs-row"); sessRow.append(bSessLoad, bSessSave, bExport, bClear);
-  const bSnap = btn("⤢ Snap to the video's aspect ratio", "", "");
+  const bSnap = btn("⤢ Snap to video", "", "");
   bSnap.onclick = () => {
     const t = refTarget(node), shape = videoShape(node);
     if (!t || !shape || !t.canSet) return;
@@ -1131,7 +1132,7 @@ function sync(node) {
   }
   if (!T) {
     g.bSnap.disabled = true; g.bSnap.classList.add("snapoff");
-    g.bSnap.textContent = shape ? `aspect ratio ${ratioText(shape[0], shape[1])}` : "⤢ Snap to the video's aspect ratio";
+    g.bSnap.textContent = shape ? `aspect ratio ${ratioText(shape[0], shape[1])}` : "⤢ Snap to video";
     g.bSnap.title = "Wire this node's av_latent into Geiru Reference To Video's video splitter input. That node's width and height then set the clips' size, and this button can snap them to the video's aspect ratio.";
   } else if (shape) {
     const want = snapWant(node, shape).size, is = T.size;
@@ -1151,11 +1152,11 @@ function sync(node) {
       g.bSnap.title = "Geiru Reference To Video's width or height comes from a node this button can't set (a math node, for example). Set the size shown here yourself.";
     } else {
       g.bSnap.disabled = !!same; g.bSnap.classList.toggle("snapoff", !!same);
-      g.bSnap.textContent = same ? `✓ matches the video's aspect ratio\n${ratioText(shape[0], shape[1])} · ${want[0]}×${want[1]}` : `⤢ Snap to the video's aspect ratio\n${ratioText(shape[0], shape[1])} → ${want[0]}×${want[1]}`;
+      g.bSnap.textContent = same ? `✓ matches video\n${ratioText(shape[0], shape[1])} · ${want[0]}×${want[1]}` : `⤢ Snap to video\n${ratioText(shape[0], shape[1])} → ${want[0]}×${want[1]}`;
       g.bSnap.title = same ? "Geiru Reference To Video already has the size nearest this video's shape." :
         `Sets Geiru Reference To Video's width and height to ${want[0]}×${want[1]}: the size nearest this video's aspect ratio at the megapixels set here` + (T.w.wired || T.h.wired ? " (on the number nodes wired into it)." : ".");
     }
-  } else { g.bSnap.disabled = true; g.bSnap.classList.add("snapoff"); g.bSnap.textContent = "⤢ Snap to the video's aspect ratio"; }
+  } else { g.bSnap.disabled = true; g.bSnap.classList.add("snapoff"); g.bSnap.textContent = "⤢ Snap to video"; }
   // the part of the picture that is kept, outlined on the preview; what gets cropped off is darkened
   const turned = ((+st.rotate || 0) % 360) !== 0, uc = st.crop || { x: 0, y: 0, w: 1, h: 1 };
   if (box && !turned && (box.cutW > 0.004 || box.cutH > 0.004 || st.crop)) {
