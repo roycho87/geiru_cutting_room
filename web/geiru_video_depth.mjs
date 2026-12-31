@@ -295,7 +295,8 @@ export class DepthMode {
     this.over.onSpot = () => this.hists?.length && this.histSoon();
     this.over.onNote = (t) => { this.adjErr = t; this.adjNote(); };
     if (Array.isArray(this.depth.adjust)) this.depth.adjust = JSON.parse(JSON.stringify(this.depth.adjust));
-    this.build(); this.adjList();
+    this.applied = JSON.stringify(this.depth.adjust || []);                          // the adjustments as last applied
+    this.build(); this.adjList(); this.syncUse();
     this.moved = () => { this.head(); if (this.active) this.keyShow(); };
     for (const e of ["seeked", "timeupdate"]) host.media.addEventListener(e, this.moved);
     this.load();                               // the picture's depth checkbox needs it on every tab
@@ -357,6 +358,7 @@ export class DepthMode {
         el("div", { class: "gve-mkhelp" }, "Build the depth before you run. Clips next to each other are built in one pass, then cut. Each clip is saved as it finishes, so Stop only loses the one in progress."),
         el("div", { class: "gve-mkhelp" }, "Depth maps are made with ", link(), ".")));
     const job = (label, title, kind) => B(label, title, async (e) => {
+      if (this.needsSave()) { this.say("Press Apply these Changes first, so the file has these depth adjustments.", true); return; }
       const b = e.currentTarget; b.disabled = true;
       try { this.say(await this.hooks[kind === "clips" ? "exportClips" : "exportVideo"]("depth", (t) => this.say(t))); }
       catch (err) { this.say(err.message, true); }
@@ -366,8 +368,9 @@ export class DepthMode {
     this.exClips = job("Export depth clips", "Save every clip's depth map as its own file, in output/prepped_video/<split_name>_depth/. All the clips have to be built.", "clips");
     this.disk = el("span", { class: "gve-mkhint" });
     this.del = B("Delete depth files", "Delete this video's saved depth maps from the disk (click twice).", () => this.remove(), "gve-danger");
+    this.useBtn = B("Apply these Changes", "", () => this.use(), "primary");
     this.under = el("div", { class: "gve-mkui gve-actbox gvd-off" }, el("div", { class: "gve-tmfoot act" }, this.exVideo, this.exClips, this.del, this.disk,
-      el("span", { class: "gve-tmspace" }), B("Close", "Close the editor", () => this.host.tryClose())));
+      el("span", { class: "gve-tmspace" }), this.useBtn, B("Close", "Close the editor", () => this.host.tryClose())));
   }
 
   say(t, bad = false) { this.stat.textContent = t || ""; this.stat.classList.toggle("err", !!bad); }
@@ -422,13 +425,35 @@ export class DepthMode {
     this.change({ models: { ...(this.depth.models || {}), [k]: v } });
   }
 
-  /** A setting was changed: it is saved with the edit right away, and the list shows what needs a rebuild. */
+  /** The settings that are saved with the edit: the adjustments only as they were last applied. */
+  kept() { return { ...this.depth, adjust: JSON.parse(this.applied) }; }
+
+  /** Adjustments changed since Apply these Changes. */
+  needsSave() { return JSON.stringify(this.depth.adjust || []) !== this.applied; }
+
+  /** Apply these Changes: the node uses the adjustments as they are now. Like the mask's, it saves the trim and crop too. */
+  use() {
+    this.applied = JSON.stringify(this.depth.adjust || []); this.used = true;
+    this.host.item.depth = this.kept(); this.hooks.onDepth?.(this.kept());
+    if (this.host.editState() !== this.host.saved) this.host.apply(true);
+    this.syncUse();
+  }
+
+  /** The button says where things stand, like the one on the Mask tab. */
+  syncUse() {
+    const b = this.useBtn, dirty = this.needsSave(), done = !dirty && (this.used || this.applied !== "[]");
+    b.disabled = !dirty; b.textContent = done ? "Changes Applied" : "Apply these Changes"; b.classList.toggle("gve-done", done);
+    b.title = done ? "The depth adjustments are saved on the video. Change something and this turns back into Apply these Changes."
+      : dirty ? "Save these depth adjustments onto the video. The node uses them from the next run. The trim and crop you set on the other tab are saved too. The editor stays open." : "Nothing to save yet: add a depth adjustment first";
+  }
+
+  /** A setting (not an adjustment) was changed: it is saved with the edit right away, and the list shows what needs a rebuild. */
   change(what) {
     const looks = Object.keys(what).join() === "invert";
     this.depth = { ...this.depth, ...what };
-    this.host.item.depth = { ...this.depth };
-    this.hooks.onDepth?.(this.depth);
-    if (looks) { this.draw(); if (liveAdjust(this.depth).some((a) => a.kind === "color")) this.keepAdj(); } else { this.pick = null; this.load(); }
+    this.host.item.depth = this.kept();
+    this.hooks.onDepth?.(this.kept());
+    if (looks) { this.draw(); if (liveAdjust(this.depth).some((a) => a.kind === "color")) this.showAdj(); } else { this.pick = null; this.load(); }
   }
 
   /* ---- adjustments ---------------------------------------------------- */
@@ -442,14 +467,12 @@ export class DepthMode {
 
   addAdj(a) { this.setAdj([...(this.depth.adjust || []), a]); }
 
-  /** The list was changed: draw it again and save it with the edit. */
-  setAdj(list) { this.depth = { ...this.depth, adjust: list }; this.adjList(); this.keepAdj(); }
+  /** The list was changed: draw it again and show it. */
+  setAdj(list) { this.depth = { ...this.depth, adjust: list }; this.adjList(); this.showAdj(); }
 
-  /** Saved with the edit and the workflow; the small copy for playing is made once the changes stop for a moment. */
-  keepAdj() {
-    this.host.item.depth = JSON.parse(JSON.stringify(this.depth));
-    this.hooks.onDepth?.(this.host.item.depth);
-    this.over.sync(); this.head(); this.adjNote(); this.histSoon();
+  /** Shown right away, saved with Apply these Changes; the small copy for playing is made once the changes stop for a moment. */
+  showAdj() {
+    this.syncUse(); this.over.sync(); this.head(); this.adjNote(); this.histSoon();
     clearTimeout(this.adjTimer);
     this.adjTimer = setTimeout(() => this.copyAdj(), 700);
   }
@@ -513,7 +536,7 @@ export class DepthMode {
         }
         if (a.keys && !Object.keys(a.keys).length) delete a.keys;
       } else { const now = ks.map((k) => adjustAt(a, k, t)); ks.forEach((k, i) => this.setKey(a, k, t, now[i])); }
-      this.keyShow(); this.keepAdj();
+      this.keyShow(); this.showAdj();
     });
     this.keyUps.push(() => {
       const l = times(), on = l.some((x) => nowKey([x], this.keyTime()));
@@ -529,7 +552,7 @@ export class DepthMode {
     const el = this.el, rail = el("div", { class: "gvd-krail" }), head = el("u", {}), lane = el("div", { class: "gvd-klane" }, rail,
       el("button", { type: "button", class: "gve-btn gve-sm", title: "Remove all the keyframes of this adjustment. Its settings stay as they are on this frame.", onclick: () => {
         for (const k of ks) if (keysOf(a, k).length) a[k] = this.val(a, k);
-        delete a.keys; this.keyShow(); this.keepAdj();
+        delete a.keys; this.keyShow(); this.showAdj();
       } }, "Clear"));
     this.keyUps.push(() => {
       const times = [...new Set(ks.flatMap((k) => keysOf(a, k).map((q) => q[0])))].sort((x, y) => x - y), h = this.host, len = Math.max(0.01, h.end - h.start), at = (t) => Math.min(100, Math.max(0, (t - h.start) / len * 100)) + "%";
@@ -587,18 +610,18 @@ export class DepthMode {
         hands[k].classList.add("on"); r.setPointerCapture(e.pointerId);
       };
       r.onpointermove = (e) => { if (k) drag(k, clamp(x(e) - off, 0, 1)); };
-      r.onpointerup = r.onpointercancel = () => { if (!k) return; hands[k].classList.remove("on"); k = null; this.keepAdj(); };
+      r.onpointerup = r.onpointercancel = () => { if (!k) return; hands[k].classList.remove("on"); k = null; this.showAdj(); };
       return r;
     };
     const num = (k, title) => {
       const n = nums[k] = el("input", { type: "number", title, min: k === "mid" ? 0.1 : 0, max: k === "mid" ? 9.99 : 255, step: k === "mid" ? 0.01 : 1 });
-      n.onchange = () => { const v = n.value === "" ? NaN : +n.value; n.blur(); put(k, v); this.keepAdj(); };
+      n.onchange = () => { const v = n.value === "" ? NaN : +n.value; n.blur(); put(k, v); this.showAdj(); };
       return n;
     };
     const T = { black: "Black: everything at or below this becomes black (farthest).", mid: "Mids: to the left makes the middle brighter (nearer), to the right darker (farther). 1.00 = leave it.", white: "White: everything at or above this becomes white (nearest).",
       out_black: "What black is sent out as: nothing gets darker than this.", out_white: "What white is sent out as: nothing gets brighter than this." };
     const box = el("div", { class: "gvd-lv" },
-      el("div", { class: "gvd-lvtop" }, el("span", {}, "input levels"), el("button", { class: "gve-btn gve-sm", title: "Put these levels back to where they change nothing.", onclick: () => { Object.assign(a, LEVELS); if (a.keys) { for (const k of LEVEL_KEYS) delete a.keys[k]; if (!Object.keys(a.keys).length) delete a.keys; } this.keyShow(); this.keepAdj(); } }, "Reset"), this.keyBtns(a, LEVEL_KEYS)),
+      el("div", { class: "gvd-lvtop" }, el("span", {}, "input levels"), el("button", { class: "gve-btn gve-sm", title: "Put these levels back to where they change nothing.", onclick: () => { Object.assign(a, LEVELS); if (a.keys) { for (const k of LEVEL_KEYS) delete a.keys[k]; if (!Object.keys(a.keys).length) delete a.keys; } this.keyShow(); this.showAdj(); } }, "Reset"), this.keyBtns(a, LEVEL_KEYS)),
       cv, rail([["black", "#000", T.black], ["white", "#fff", T.white], ["mid", "#808080", T.mid]]), el("div", { class: "gvd-lvnums" }, num("black", T.black), num("mid", T.mid), num("white", T.white)),
       el("div", { class: "gvd-lvtop", style: "margin-top:5px" }, el("span", {}, "output levels")), el("div", { class: "gvd-lvbar" }), rail([["out_black", "#000", T.out_black], ["out_white", "#fff", T.out_white]]),
       el("div", { class: "gvd-lvnums" }, num("out_black", T.out_black), num("out_white", T.out_white)));
@@ -646,24 +669,24 @@ export class DepthMode {
         this.setVal(a, [k], k, v); num.value = bar.value = v; this.over.sync();
       };
       this.keyUps.push(() => { const v = Math.round(this.val(a, k)); if (document.activeElement !== num) num.value = v; if (+bar.value !== v) bar.value = v; });
-      bar.oninput = () => put(bar.value); num.onchange = () => { const v = num.value; num.blur(); put(v === "" ? NaN : v); this.keepAdj(); }; num.onkeydown = (e) => { if (e.key === "Enter") num.blur(); }; bar.onchange = () => { put(bar.value); this.keepAdj(); };
+      bar.oninput = () => put(bar.value); num.onchange = () => { const v = num.value; num.blur(); put(v === "" ? NaN : v); this.showAdj(); }; num.onkeydown = (e) => { if (e.key === "Enter") num.blur(); }; bar.onchange = () => { put(bar.value); this.showAdj(); };
       return el("div", { class: "gvd-line", title }, el("span", {}, label), bar, num, el("span", { class: "u" }, unit), this.keyBtns(a, [k]));
     };
     const colorRow = (a) => {
       const pick = el("input", { type: "color", class: "gvd-color", value: a.color || "#00ff00" }), hex = el("input", { type: "text", class: "gvd-hex", value: a.color || "#00ff00", maxlength: 7, spellcheck: "false" });
       const put = (v) => { v = v.toLowerCase(); this.setVal(a, ["color"], "color", v); pick.value = hex.value = v; this.over.sync(); };
       this.keyUps.push(() => { const v = this.val(a, "color"); if (document.activeElement !== hex) hex.value = v; if (pick.value !== v) pick.value = v; });
-      pick.oninput = () => put(pick.value); pick.onchange = () => { put(pick.value); this.keepAdj(); };
-      hex.onchange = () => { const m = /^#?([0-9a-f]{6})$/i.exec(hex.value.trim()); hex.blur(); put(m ? "#" + m[1] : this.val(a, "color")); this.keepAdj(); };
+      pick.oninput = () => put(pick.value); pick.onchange = () => { put(pick.value); this.showAdj(); };
+      hex.onchange = () => { const m = /^#?([0-9a-f]{6})$/i.exec(hex.value.trim()); hex.blur(); put(m ? "#" + m[1] : this.val(a, "color")); this.showAdj(); };
       hex.onkeydown = (e) => { if (e.key === "Enter") hex.blur(); };
       return el("div", { class: "gvd-line", title: "The color it is painted. It stays this color with invert on too." }, el("span", {}, "color"), pick, hex, this.keyBtns(a, ["color"]));
     };
     this.adjRows.replaceChildren(...(list.length ? list.map((a, i) => {
-      const on = el("input", { type: "checkbox", title: "On or off, to compare", onchange: () => { a.on = on.checked; box.classList.toggle("off", !a.on); this.keepAdj(); } });
+      const on = el("input", { type: "checkbox", title: "On or off, to compare", onchange: () => { a.on = on.checked; box.classList.toggle("off", !a.on); this.showAdj(); } });
       on.checked = a.on !== false;
       const opt = (v, t, off = false) => { const o = el("option", { value: v }, t); o.disabled = off; return o; };
       const lost = a.mask && a.mask !== "all" && !lay.some((l) => l.id === a.mask);
-      const sel = el("select", { class: "gve-mkckpt", onchange: () => { a.mask = sel.value; this.adjList(); this.keepAdj(); } },
+      const sel = el("select", { class: "gve-mkckpt", onchange: () => { a.mask = sel.value; this.adjList(); this.showAdj(); } },
         opt("", "none (whole picture)"), opt("all", this.host.item.mask ? "whole mask" : "whole mask (nothing masked yet)", !this.host.item.mask),
         ...lay.map((l) => opt(l.id, `layer: ${l.name}${l.empty ? " (no mask yet)" : ""}`, l.empty)), ...(lost ? [opt(a.mask, "a layer that isn't there any more")] : []));
       sel.value = a.mask || "";
@@ -790,7 +813,7 @@ export class DepthMode {
     if (!this.host.media.paused) this.host.playBtn.click();
     // the trim and crop the depth is made for are saved too, like the mask's Apply does
     if (this.host.editState() !== this.host.saved) this.host.apply(true);
-    this.hooks.onDepth?.(this.depth);
+    this.hooks.onDepth?.(this.kept());
     const models = Object.fromEntries(Object.entries(this.modelSel).map(([k, s]) => [k, s.value]));
     const job = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
     this.run = { job, clips, done: [], now: -1 };
@@ -886,5 +909,6 @@ export class DepthMode {
     this.closed = true; clearTimeout(this.armed); clearTimeout(this.adjTimer); clearTimeout(this.histTimer);
     for (const e of ["seeked", "timeupdate"]) this.host.media.removeEventListener(e, this.moved);
     this.over.drop(); this.d = null;
+    if (this.needsSave()) this.hooks.depthChanged?.();       // the node's viewer goes back to the applied ones
   }
 }

@@ -339,6 +339,7 @@ Turns the clips into depth maps, near bright and far dark, so the reference only
 - **grow** widens the picked mask, or shrinks it below 0, and **feather** softens its edge. Both are only for that adjustment; the mask itself doesn't change.
 - **opacity** mixes the adjustment with the depth below it.
 - **Keyframes:** the diamond next to a setting adds a keyframe at the playhead. After that, changing the setting on another frame adds one there. The arrows step from one to the next, and the strip at the bottom shows them all.
+- **Apply these Changes** (Depth tab) saves the adjustments onto the video. The picture shows them right away, but the node keeps using the last applied ones until you press it. The button says **Changes Applied** when everything is saved.
 - To mask something only for the depth map, set its layer to **masked video only**, so MiniMax doesn't re-make it.
 
 ## Inputs

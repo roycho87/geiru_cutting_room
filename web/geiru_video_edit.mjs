@@ -12,7 +12,7 @@
 // reference options are left out: the clip goes into the latent, and the whole frame is always sampled.
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
-import { DepthMode, ViewChecks } from "./geiru_video_depth.mjs?v=d10";       // depth maps, made with Rowan3D's H3Depth
+import { DepthMode, ViewChecks } from "./geiru_video_depth.mjs?v=d11";       // depth maps, made with Rowan3D's H3Depth
 
 const ROUTE = "/geiru_video";
 const H3_AREA = 768 * 1344;
@@ -993,18 +993,20 @@ class TrimModal {
   /** Close, unless that would lose unsaved edits: then ask first. */
   tryClose() {
     const what = [this.masker?.needsSave() || this.subjectLayer?.dirty() ? "mask" : "",
+      this.depther?.needsSave() ? "depth adjustments" : "",
       this.editState() !== this.saved ? "trim or crop" : ""].filter(Boolean);
     if (!what.length) { this.close(); return; }
     if (!this.asking) this.askClose(what);
   }
 
   /** The unsaved-changes dialog: Apply and close, close without applying,
-   *  or keep editing. The loader's mask is applied with Apply these Changes,
+   *  or keep editing. The loader's mask and the depth adjustments have Apply these Changes,
    *  which writes the trim and crop too. */
   askClose(what) {
     const done = () => { box.remove(); this.asking = null; };
     const apply = async () => {
       done();
+      if (this.depther?.needsSave()) this.depther.use();
       if (!this.masker?.needsSave()) { this.apply(); return; }
       if (this.masker.useBtn.disabled) { this.modalSay("There is nothing in the mask to apply yet. Close without applying, or draw a layer first.", true); return; }
       await this.masker.use();
@@ -1012,8 +1014,7 @@ class TrimModal {
     };
     const applyBtn = el("button", { class: "gve-btn primary", onclick: apply }, "Apply");
     const card = el("div", { class: "gve-ask", role: "alertdialog", "aria-modal": "true" },
-      el("div", {}, what.length > 1 ? "The mask and the trim or crop have been changed but not applied."
-        : `The ${what[0]} has been changed but not applied.`, el("br"), "Apply before closing?"),
+      el("div", {}, `The ${what.join(" and the ")} ${what.length > 1 || what[0].endsWith("s") ? "have" : "has"} been changed but not applied.`, el("br"), "Apply before closing?"),
       el("div", { class: "gve-askbtns" }, applyBtn,
         el("button", { class: "gve-btn", onclick: () => { done(); this.close(); } }, "Close without applying"),
         el("button", { class: "gve-btn", onclick: done }, "Keep editing")));

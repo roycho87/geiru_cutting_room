@@ -7,8 +7,8 @@ import { api } from "../../scripts/api.js";
 import { copyText } from "./geiru_copy.mjs?v=g1";
 import { keeps, keptHeight, followHeight } from "./geiru_panel_height.mjs?v=g1";
 import { signal, onSignal, watch } from "./geiru_signals.mjs?v=g1";
-import { openVideoEditor, viewURL, maskOverlay, savedStrength, savedFit, savedCore, savedFills, fillAlpha, keepSam } from "./geiru_video_edit.mjs?v=d12";
-import { DepthView, ViewChecks, depthInfo, adjustedCopy, liveAdjust, H3DEPTH } from "./geiru_video_depth.mjs?v=d10";
+import { openVideoEditor, viewURL, maskOverlay, savedStrength, savedFit, savedCore, savedFills, fillAlpha, keepSam } from "./geiru_video_edit.mjs?v=d13";
+import { DepthView, ViewChecks, depthInfo, adjustedCopy, liveAdjust, H3DEPTH } from "./geiru_video_depth.mjs?v=d11";
 
 const NODE = "GeiruVideoSplitter";
 const SIDE_NODES = {};
