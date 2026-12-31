@@ -7,8 +7,8 @@ import { api } from "../../scripts/api.js";
 import { copyText } from "./geiru_copy.mjs?v=g1";
 import { keeps, keptHeight, followHeight } from "./geiru_panel_height.mjs?v=g1";
 import { signal, onSignal, watch } from "./geiru_signals.mjs?v=g1";
-import { openVideoEditor, viewURL, maskOverlay, savedStrength, savedFit, savedCore, savedFills, fillAlpha, keepSam } from "./geiru_video_edit.mjs?v=d3";
-import { DepthView, ViewChecks, depthInfo, H3DEPTH } from "./geiru_video_depth.mjs?v=d3";
+import { openVideoEditor, viewURL, maskOverlay, savedStrength, savedFit, savedCore, savedFills, fillAlpha, keepSam } from "./geiru_video_edit.mjs?v=d12";
+import { DepthView, ViewChecks, depthInfo, adjustedCopy, liveAdjust, H3DEPTH } from "./geiru_video_depth.mjs?v=d10";
 
 const NODE = "GeiruVideoSplitter";
 const SIDE_NODES = {};
@@ -203,7 +203,7 @@ const snapOv = (o) => (o < 2.5 ? 0 : 5 + 17 * Math.max(0, Math.round((o - 5) / 1
 const maxOv = (L) => { const n = Math.floor((L / 2 - 5) / 17); return n < 0 ? 0 : 5 + 17 * n; };
 const secTxt = (L) => String(+(L / FPS).toFixed(3));
 const fmtT = (t) => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, "0")}`;
-const post = async (path, body) => (await api.fetchApi(ROUTE + path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) })).json();
+const post = async (path, body) => (await api.fetchApi(ROUTE + path, { method: "POST", timeoutMs: null, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) })).json();
 
 function lightTheme() {
   const v = Number(globalThis.LiteGraph?.nodeLightness);
@@ -243,7 +243,7 @@ async function upload(file, sub = "geiru_video") {
   fd.append("subfolder", sub);
   fd.append("type", "input");
   fd.append("overwrite", "true");
-  const r = await api.fetchApi("/upload/image", { method: "POST", body: fd });
+  const r = await api.fetchApi("/upload/image", { method: "POST", timeoutMs: null, body: fd });
   if (!r.ok) throw new Error("upload failed");
   const j = await r.json();
   return (j.subfolder ? j.subfolder + "/" : "") + j.name + " [input]";
@@ -268,15 +268,21 @@ async function counterShot() {
 
 // ------------------------------------------------------------------ state
 // ---- Geiru Reference To Video: it decides the clips' size when the av_latent goes into it -------------------------
-const REF2V = "GeiruReferenceToVideo";
+// either pack's: the experimental splitter also works with the public Geiru Reference To Video, and the other way around
+const REF2V = ["GeiruReferenceToVideo", "GeiruReferenceToVideo" + "Experimental"];
 const typeOf = (n) => n?.comfyClass ?? n?.type ?? null;
 function ref2vOf(node) {
-  const g = node.graph || app.graph, out = node.outputs?.find((o) => o.name === "av_latent");
-  for (const id of out?.links ?? []) {
-    const t = g?.links?.[id] ? g.getNodeById?.(g.links[id].target_id) : null;
-    if (t && typeOf(t) === REF2V && watch(t).mode !== 2 && t.mode !== 4) return t;
-  }
-  return null;
+  const g = node.graph || app.graph;
+  const look = (links, deep) => {
+    for (const id of links ?? []) {
+      const t = g?.links?.[id] ? g.getNodeById?.(g.links[id].target_id) : null;
+      if (!t) continue;
+      if (REF2V.includes(typeOf(t))) { if (watch(t).mode !== 2 && t.mode !== 4) return t; continue; }
+      if (/^reroute/i.test(String(typeOf(t))) && deep < 20) { const r = look(watch(t).outputs?.[0]?.links, deep + 1); if (r) return r; }     // through reroute nodes
+    }
+    return null;
+  };
+  return look(node.outputs?.find((o) => o.name === "av_latent")?.links, 0);
 }
 /** One of its numbers: {value, set} where set(v) writes it (on the node, or on the plain number node wired in), or
  *  {value: null} when it comes from something that is only worked out during a run (a math node). */
@@ -959,13 +965,17 @@ async function syncDepth(node) {
   const g = node._gvs, st = getState(node), p = plan(node), on = W(node, "modified_output")?.value === DEPTH_OUT;
   if (!st.file || !p?.clips.length) { g.depthSig = ""; g.depthInfo = null; showDepth(node); return; }
   const state = sendState(node), s = settings(node);
-  const sig = JSON.stringify([st.file, st.trim, st.crop, st.mirror, st.rotate, st.resize, state.target, st.depth, s, on]);
+  const sig = JSON.stringify([st.file, st.trim, st.crop, st.mirror, st.rotate, st.resize, state.target, st.depth, s, on, liveAdjust(st.depth).some((a) => a.mask) ? [st.mask, st.mask_layers, st.mask_rotate] : 0]);
   if (sig === g.depthSig) { showDepth(node); return; }
   g.depthSig = sig;
   let d = null; try { d = await depthInfo({ state, ...s, view: true }); } catch { }
   if (g.dead || g.depthSig !== sig) return;
   if (!d?.ok) { g.depthSig = ""; g.depthInfo = null; } else g.depthInfo = d;       // (asked again at the next change)
   showDepth(node);
+  if (d?.look && on) {                                // the depth adjustments are on it a few seconds later
+    let view = null; try { view = await adjustedCopy({ state, ...s }, () => !g.dead && g.depthSig === sig); } catch { }
+    if (view && !g.dead && g.depthSig === sig) { d.view = view; showDepth(node); }
+  }
 }
 function showDepth(node) {
   const g = node._gvs, d = g.depthInfo, on = W(node, "modified_output")?.value === DEPTH_OUT;
@@ -1268,6 +1278,7 @@ app.registerExtension({
       setTimeout(signal, LOAD_MS + 100);            // the size settles once the load is over
       const removed = this.onRemoved;
       this.onRemoved = function () { stopTheme(); return removed?.apply(this, arguments); };
+      watch(this);                                   // its own wires too: av_latent plugged into, or out of, Geiru Reference To Video
       prep(this);
       build(this); this._gvs.syncBypass();
       this.setSize?.([MIN_W + 60, 460]);

@@ -33,6 +33,40 @@ const CSS = `
 .gvd-bar div{height:100%;width:0;background:#D4537E;}
 .gvd-side .gve-mkstatus{padding:6px 0 0;}
 .gvd-set{display:flex;flex-direction:column;gap:7px;}
+.gvd-lv{display:flex;flex-direction:column;gap:3px;padding:3px 8px 4px;font-size:calc(11px * var(--gve-fs, 1));color:#ccc;user-select:none;}
+.gvd-lvtop{display:flex;align-items:center;justify-content:space-between;margin:0 -8px 2px;}
+.gvd-lv canvas{display:block;width:100%;height:84px;background:#12151b;border:1px solid #4a505c;box-sizing:border-box;}
+.gvd-lvbar{height:13px;border:1px solid #4a505c;box-sizing:border-box;background:linear-gradient(90deg,#000,#fff);margin-top:5px;}
+.gvd-lvrail{position:relative;height:15px;cursor:pointer;touch-action:none;}
+.gvd-lvrail i{position:absolute;top:1px;width:18px;height:14px;margin-left:-9px;cursor:ew-resize;}
+.gvd-lvrail i::before,.gvd-lvrail i::after{content:"";position:absolute;clip-path:polygon(50% 0,100% 100%,0 100%);}
+.gvd-lvrail i::before{left:2px;top:0;width:14px;height:13px;background:#c9ced8;}
+.gvd-lvrail i::after{left:4px;top:3px;width:10px;height:9px;background:var(--c);}
+.gvd-lvrail i:hover::before,.gvd-lvrail i.on::before{background:#D4537E;}
+.gvd-lvnums{display:flex;justify-content:space-between;margin:0 -8px;}
+.gvd-lvnums input{width:calc(52px * var(--gve-fs, 1));background:#12151b;color:#fff;border:1px solid #2e3440;border-radius:5px;padding:2px 4px;font-size:inherit;text-align:center;}
+.gvd-line .gvd-color{flex:1 1 0;min-width:0;height:calc(24px * var(--gve-fs, 1));padding:2px;background:#12151b;border:1px solid #2e3440;border-radius:5px;cursor:pointer;}
+.gvd-line .gvd-hex{width:calc(78px * var(--gve-fs, 1));background:#12151b;color:#fff;border:1px solid #2e3440;border-radius:5px;padding:2px 5px;font-size:inherit;font-family:monospace;}
+.gvd-keys{display:inline-flex;align-items:center;flex:0 0 auto;margin-left:-4px;}
+.gvd-keys button{background:none;border:0;color:#8a909c;padding:0 2px;cursor:pointer;font-size:calc(13px * var(--gve-fs, 1));line-height:1;}
+.gvd-keys button:hover{color:#fff;} .gvd-keys .has{color:#D4537E;}
+.gvd-klane{display:flex;align-items:center;gap:8px;} .gvd-klane[hidden]{display:none;}
+.gvd-krail{position:relative;flex:1;height:14px;background:#12151b;border:1px solid #2e3440;border-radius:4px;margin:0 6px;}
+.gvd-krail i{position:absolute;top:2px;width:8px;height:8px;margin-left:-4px;background:#8a909c;transform:rotate(45deg);cursor:pointer;} .gvd-krail i.on,.gvd-krail i:hover{background:#D4537E;}
+.gvd-krail u{position:absolute;top:0;bottom:0;width:1px;background:#e0a030;pointer-events:none;}
+.gvd-adjadd{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px;}
+.gvd-adjs{display:flex;flex-direction:column;gap:6px;margin-top:2px;}
+.gvd-adj{border:1px solid #444;border-radius:6px;padding:7px 8px;display:flex;flex-direction:column;gap:6px;}
+.gvd-adj.off .gvd-line,.gvd-adj.off b{opacity:.45;}
+.gvd-adjtop{display:flex;align-items:center;gap:7px;color:#ccc;font-size:calc(11px * var(--gve-fs, 1));}
+.gvd-adjtop b{color:#fff;flex:1;}
+.gvd-adj input{margin:0;accent-color:#D4537E;}
+.gvd-line{display:flex;align-items:center;gap:9px;font-size:calc(11px * var(--gve-fs, 1));color:#ccc;}
+.gvd-line>span:first-child{width:calc(56px * var(--gve-fs, 1));flex:0 0 auto;}
+.gvd-line input[type=range]{flex:1 1 0;min-width:0;}
+.gvd-line .gve-mkckpt{flex:1 1 0;}
+.gvd-line input[type=number]{width:calc(56px * var(--gve-fs, 1));background:#12151b;color:#fff;border:1px solid #2e3440;border-radius:5px;padding:2px 4px;font-size:inherit;}
+.gvd-line .u{width:16px;color:#888;}
 .gvd-models summary{cursor:pointer;display:flex;gap:10px;align-items:center;list-style:none;}
 .gvd-models summary::-webkit-details-marker{display:none;}
 .gvd-models summary::before{content:"\\25b8";color:#888;}
@@ -53,7 +87,7 @@ const CSS = `
 .gvd-view video,.gvd-view img{position:absolute;inset:0;width:100%;height:100%;object-fit:fill;display:block;}
 `;
 
-const post = async (path, body) => (await api.fetchApi(ROUTE + path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) })).json();
+const post = async (path, body) => (await api.fetchApi(ROUTE + path, { method: "POST", timeoutMs: null, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) })).json();
 const get = async (path) => (await api.fetchApi(ROUTE + path)).json();
 const remember = (k, v) => { try { localStorage.setItem(k, v); } catch { } };
 const recall = (k) => { try { return localStorage.getItem(k) || ""; } catch { return ""; } };
@@ -62,6 +96,38 @@ function styles() {
   const s = document.createElement("style"); s.id = "geiru-video-depth-css"; s.textContent = CSS; document.head.append(s);
 }
 export const depthInfo = (body) => post("/depth_info", body);
+/** The small copy with the adjustments on. It takes a few seconds to make; null when it couldn't be made or isn't wanted any more. */
+export async function adjustedCopy(body, wanted = () => true) {
+  for (let i = 0; i < 4 && wanted(); i++) {
+    const r = await post("/depth_look_copy", body);
+    if (!r.ok) throw new Error(r.error);
+    if (r.view) return r.view;                            // (null: another change was asked for in between)
+    await new Promise((f) => setTimeout(f, 700));
+  }
+  return null;
+}
+/** The adjustments that are on and do something. */
+const LEVELS = { black: 0, mid: 1, white: 100, out_black: 0, out_white: 100 };              // these change nothing
+const LEVEL_KEYS = Object.keys(LEVELS);
+const REST = { blur: { amount: 0 }, threshold: { near: 100, far: 0 }, levels: LEVELS };                                       // where each kind does nothing
+const START = { grow: 0, feather: 0, opacity: 100, amount: 0, near: 100, far: 0, level: 50, color: "#00ff00", ...LEVELS };       // the values when there are none
+const keysOf = (a, k) => a.keys?.[k] || [];
+const nowKey = (q, t) => Math.abs(q[0] - t) < 0.5 / FPS;
+/** A setting at t seconds in the file: straight from one keyframe to the next, held before the first and after the last (as _at in geiru_video_depth.py). */
+export function adjustAt(a, k, t) {
+  const q = keysOf(a, k);
+  if (!q.length) return a[k] ?? START[k];
+  if (t <= q[0][0]) return q[0][1];
+  if (t >= q[q.length - 1][0]) return q[q.length - 1][1];
+  const n = q.findIndex((x) => x[0] > t), [t0, v0] = q[n - 1], [t1, v1] = q[n], f = (t - t0) / (t1 - t0);
+  if (k !== "color") return v0 + (v1 - v0) * f;
+  return "#" + [1, 3, 5].map((j) => Math.round(parseInt(v0.slice(j, j + 2), 16) * (1 - f) + parseInt(v1.slice(j, j + 2), 16) * f).toString(16).padStart(2, "0")).join("");
+}
+export const liveAdjust = (depth) => (Array.isArray(depth?.adjust) ? depth.adjust : []).filter((a) => {
+  if (!a || a.on === false) return false;
+  const all = (k, v) => (keysOf(a, k).length ? keysOf(a, k).every((q) => +q[1] === v) : +(a[k] ?? START[k]) === v), rest = REST[a.kind];
+  return !all("opacity", 0) && (rest ? !Object.keys(rest).every((k) => all(k, rest[k])) : a.kind === "fill" || a.kind === "color");
+});
 
 const fmt = (s) => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, "0")}`;
 const spell = (s) => s < 90 ? `${Math.max(5, Math.round(s / 5) * 5)} seconds` : s < 5400 ? `${Math.round(s / 60)} minutes` : `${(s / 3600).toFixed(1)} hours`;
@@ -82,11 +148,13 @@ export class DepthView {
   }
   /** The saved depth to show: what /depth_info gave. */
   set(d) {
-    this.segs = d?.segs || []; this.base = d?.base || 0; this.key = d?.key || "";
+    const key = d?.key || "";
+    this.segs = d?.segs || []; this.base = d?.base || 0;
+    if (key !== this.key || !this.segs.length) { this.frame = ""; if (this.img) this.img.style.display = "none"; }
+    this.key = key;
     const file = this.segs.length ? d.view || "" : "";
     if (file !== this.file) {
-      this.file = file; this.frame = "";
-      if (this.img) this.img.style.display = "none";
+      this.file = file;
       if (file) this.vid.src = this.url(file); else { this.vid.removeAttribute("src"); this.vid.load?.(); }
     }
     this.sync();
@@ -132,21 +200,51 @@ export class DepthView {
       if (v.paused) v.play().catch(() => { });
     }
   }
-  /** The full-size frame, once the picture has stood still for a moment. */
+  /** The time in the file, in seconds, of the depth frame shown at t: what ComfyUI counts with. */
+  timeOf(t) {
+    const seg = this.at?.(t); if (!seg) return Math.round(t * FPS) / FPS;
+    return (seg[3] + Math.max(0, Math.min(seg[2] - seg[1] - 1, Math.round(t * FPS - seg[3])))) / FPS;
+  }
+  /** The full-size frame, once the picture has stood still for a moment. With adjustments on (this.adjusted() gives
+   *  {sig, body}) ComfyUI puts them on that frame; while a slider moves, the last picture stays until the next one is in. */
   still(seg, t) {
-    const i = Math.max(seg[1], Math.min(seg[2] - 1, seg[1] + Math.round(t * FPS - seg[3])));
-    const src = `${ROUTE}/depth_frame?key=${this.key}&file=${encodeURIComponent(seg[0])}&i=${i}`;
-    if (src === this.frame) { if (this.img.complete && this.img.naturalWidth) this.img.style.display = ""; return; }
-    this.frame = src; this.img.style.display = "none";
+    const i = Math.max(seg[1], Math.min(seg[2] - 1, seg[1] + Math.round(t * FPS - seg[3]))), adj = this.adjusted?.() || null;
+    const at = `${ROUTE}/depth_frame?key=${this.key}&file=${encodeURIComponent(seg[0])}&i=${i}`, want = `${at}|${adj?.sig || ""}`;
+    if (want === this.frame) { if (this.loaded === want) this.img.style.display = ""; return; }
+    const same = !!this.loaded && this.loaded.startsWith(at + "|") && this.img.style.display !== "none";
+    this.spot = { key: this.key, file: seg[0], i, place: seg[3] + i - seg[1] }; this.onSpot?.();
+    this.frame = want; this.job = { at, body: adj && { ...adj.body, key: this.key, file: seg[0], i, place: seg[3] + i - seg[1] } };
+    if (!same) this.img.style.display = "none";
+    if (this.busy) return;                                // the loop below takes the newest one when it is done
     clearTimeout(this.timer);
-    this.timer = setTimeout(() => {
-      if (this.frame !== src || !this.master.paused) return;
-      this.img.onload = () => { if (this.frame === src && this.master.paused) this.img.style.display = ""; };
-      this.img.src = api.apiURL(src);
-    }, 150);
+    this.timer = setTimeout(() => this.fetchStill(), same ? 20 : 150);
+  }
+  async fetchStill() {
+    this.busy = true;
+    while (this.frame && this.loaded !== this.frame && !this.gone && this.master.paused) {
+      const want = this.frame, job = this.job;
+      let src = "", blob = "", bad = "";
+      try {
+        if (job.body) {
+          const r = await api.fetchApi(ROUTE + "/depth_look", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(job.body) });
+          if ((r.headers.get("content-type") || "").includes("json")) bad = (await r.json()).error || "";
+          else if (r.status === 200) src = blob = URL.createObjectURL(await r.blob());
+        } else src = api.apiURL(job.at);
+        if (src && !this.gone) await new Promise((ok, no) => { this.img.onload = ok; this.img.onerror = no; this.img.src = src; });
+      } catch { src = ""; }
+      if (blob) { if (this.blob) URL.revokeObjectURL(this.blob); this.blob = blob; }
+      if (this.gone) break;
+      if (want === this.frame) this.onNote?.(bad);
+      if (!src) { if (want === this.frame) { this.img.style.display = "none"; break; } continue; }
+      this.loaded = want;
+      if (this.master.paused && want.split("|")[0] === this.frame.split("|")[0]) this.img.style.display = "";
+    }
+    this.busy = false;
+    if (this.gone && this.blob) { URL.revokeObjectURL(this.blob); this.blob = ""; }
   }
   drop() {
-    clearTimeout(this.timer);
+    clearTimeout(this.timer); this.gone = true;
+    if (this.blob && !this.busy) { URL.revokeObjectURL(this.blob); this.blob = ""; }
     for (const e of ["play", "pause", "seeked", "timeupdate"]) this.master.removeEventListener(e, this.follow);
     try { this.vid.pause(); this.vid.removeAttribute("src"); this.vid.load(); } catch { }
     if (this.img) { this.img.onload = null; this.img.removeAttribute("src"); }
@@ -193,8 +291,12 @@ export class DepthMode {
     this.depth = { size: "same", detail: "auto", invert: false, ...(host.item.depth || {}) };
     this.pick = null; this.d = null; this.run = null;
     this.over = new DepthView(host.media, host.cropBox, viewURL, { sharp: true });
-    this.build();
-    this.moved = () => this.head();
+    this.over.adjusted = () => liveAdjust(this.depth).length ? { sig: this.adjSig(), body: this.body() } : null;
+    this.over.onSpot = () => this.hists?.length && this.histSoon();
+    this.over.onNote = (t) => { this.adjErr = t; this.adjNote(); };
+    if (Array.isArray(this.depth.adjust)) this.depth.adjust = JSON.parse(JSON.stringify(this.depth.adjust));
+    this.build(); this.adjList();
+    this.moved = () => { this.head(); if (this.active) this.keyShow(); };
     for (const e of ["seeked", "timeupdate"]) host.media.addEventListener(e, this.moved);
     this.load();                               // the picture's depth checkbox needs it on every tab
     this.resume();                             // a build may already be running (the editor was closed, or the page refreshed)
@@ -237,6 +339,15 @@ export class DepthMode {
         el("div", { class: "gve-lyrhead" }, el("span", { class: "gve-lyrcap" }, "Depth maps"), el("span", { class: "gve-mkhint" }, "near is bright, far is dark"),
           el("span", { class: "gve-tmspace" }), this.pickBtns),
         this.rows, this.warn, el("div", { class: "gvd-gorow" }, this.go, this.est), this.bar, this.stat),
+      el("div", { class: "gve-lyrcard" },
+        el("div", { class: "gve-lyrhead" }, el("span", { class: "gve-lyrcap" }, "Depth adjustments"), el("span", { class: "gve-mkhint" }, "no rebuild needed")),
+        el("div", { class: "gvd-adjadd" },
+          B("+ Blur", "Add a blur: smooths out straps, folds and lumps in the depth map.", () => this.addAdj({ kind: "blur", on: true, mask: "", amount: 12 })),
+          B("+ Threshold", "Add a threshold: everything nearer than the near limit, or farther than the far limit, is flattened to that limit.", () => this.addAdj({ kind: "threshold", on: true, mask: "", near: 100, far: 0 })),
+          B("+ Fill", "Add a fill: paints the picked mask one flat depth (a grey).", () => this.addAdj({ kind: "fill", on: true, mask: this.host.item.mask ? "all" : "", level: 50 })),
+          B("+ Color Fill", "Add a color fill: paints the picked mask one flat color, on top of the grey depth map.", () => this.addAdj({ kind: "color", on: true, mask: this.host.item.mask ? "all" : "", color: "#00ff00" })),
+          B("+ Levels", "Add levels: black, mids and white, and output black and white, like in a photo or video editor.", () => this.addAdj({ kind: "levels", on: true, mask: "", ...LEVELS }))),
+        this.adjRows = el("div", { class: "gvd-adjs" }), this.adjWarn = el("div", { class: "gvd-warn", style: "margin:6px 0 0" })),
       el("div", { class: "gve-lyrcard gvd-set" }, el("div", {}, el("span", { class: "gve-lyrcap" }, "Depth settings")),
         lbl("The size of the depth map. Same as the clips is sharpest; smaller is much faster. It is always sent out at the clip's size.", "size", this.sizeSel),
         lbl("How finely small, fast things are followed (H3Depth's frames per latent). auto picks by how much is moving.", "motion detail", this.detailSel),
@@ -275,9 +386,11 @@ export class DepthMode {
     catch (e) { d = { ok: false, error: "ComfyUI didn't answer: " + e.message }; }
     if (this.closed || n !== this.asked) return;
     if (!d.ok) { this.say(d.error, true); return; }
+    if (d.look && this.d?.key === d.key && this.d.view) d.view = this.d.view;        // plays on until the adjusted one is made
     this.d = d;
     if (d.models) this.fill(d.models);
     this.over.place(d.crop); this.over.set(d);
+    if (d.look) this.copyAdj();
     if (!this.pick || this.pick.length !== d.status.length) this.pick = d.status.map((s) => s === "none" || s === "stale");
     this.list(); this.draw();
     this.host.refreshMaskLayer();              // the depth checkbox
@@ -315,7 +428,262 @@ export class DepthMode {
     this.depth = { ...this.depth, ...what };
     this.host.item.depth = { ...this.depth };
     this.hooks.onDepth?.(this.depth);
-    if (looks) this.draw(); else { this.pick = null; this.load(); }
+    if (looks) { this.draw(); if (liveAdjust(this.depth).some((a) => a.kind === "color")) this.keepAdj(); } else { this.pick = null; this.load(); }
+  }
+
+  /* ---- adjustments ---------------------------------------------------- */
+
+  /** What the adjusted picture depends on, besides the frame. */
+  adjSig() {
+    const it = this.host.item;
+    const live = liveAdjust(this.depth);
+    return JSON.stringify([live, live.some((a) => a.kind === "color") && !!this.depth.invert, it.mask, it.mask_layers, it.mask_rotate, this.host.rotate, this.host.mirror]);
+  }
+
+  addAdj(a) { this.setAdj([...(this.depth.adjust || []), a]); }
+
+  /** The list was changed: draw it again and save it with the edit. */
+  setAdj(list) { this.depth = { ...this.depth, adjust: list }; this.adjList(); this.keepAdj(); }
+
+  /** Saved with the edit and the workflow; the small copy for playing is made once the changes stop for a moment. */
+  keepAdj() {
+    this.host.item.depth = JSON.parse(JSON.stringify(this.depth));
+    this.hooks.onDepth?.(this.host.item.depth);
+    this.over.sync(); this.head(); this.adjNote(); this.histSoon();
+    clearTimeout(this.adjTimer);
+    this.adjTimer = setTimeout(() => this.copyAdj(), 700);
+  }
+
+  /** The small copy with the adjustments on, for playing. Until it is there, the one from before plays. */
+  async copyAdj() {
+    if (this.closed || !this.d?.segs?.length) return;
+    const n = this.copyNo = (this.copyNo || 0) + 1, wanted = () => !this.closed && n === this.copyNo;
+    this.copying = true; this.head();
+    try {
+      const view = await adjustedCopy(this.body(), wanted);
+      if (!wanted()) return;
+      if (view) { this.d.view = view; delete this.d.look; this.over.set(this.d); }
+      this.adjErr = "";
+    } catch (e) { if (wanted()) this.adjErr = e.message; }
+    if (!wanted()) return;
+    this.copying = false; this.head(); this.adjNote();
+  }
+
+  /** The Mask tab's layers as they were last applied. */
+  layers() { return (this.host.item.mask_layers || []).map((l) => ({ id: String(l.id), name: l.name || l.kind, empty: l.kind === "auto" && !l.result })); }
+
+  adjNote() {
+    const lay = this.layers(), list = liveAdjust(this.depth), gone = list.some((a) => a.mask && a.mask !== "all" && !lay.some((l) => l.id === a.mask)) || (list.some((a) => a.mask === "all") && !this.host.item.mask);
+    const t = gone ? "An adjustment is set to a mask that isn't there. Pick another one, or press Apply these Changes on the Mask tab." : this.adjErr || "";
+    this.adjWarn.textContent = t; this.adjWarn.hidden = !t;
+  }
+
+  /* Keyframes, the way Premiere does them: a setting without any has one value. The diamond adds one at the playhead; from
+   * then on, changing the setting sets the keyframe on that frame. Kept as a.keys = {setting: [[seconds in the file, value]]}. */
+
+  /** The playhead as the time of the depth frame it is on. */
+  keyTime() { return this.over.timeOf(this.host.media.currentTime || 0); }
+  val(a, k) { return adjustAt(a, k, this.keyTime()); }
+
+  /** Set one setting at the playhead. ks: the settings that share a diamond (all of Levels). */
+  setVal(a, ks, k, v) {
+    if (!ks.some((q) => keysOf(a, q).length)) { a[k] = v; return; }
+    const t = this.keyTime(), now = Object.fromEntries(ks.map((q) => [q, adjustAt(a, q, t)]));
+    for (const q of ks) this.setKey(a, q, t, q === k ? v : now[q]);
+    this.keyShow();
+  }
+  setKey(a, k, t, v) {
+    const q = keysOf(a, k).filter((x) => !nowKey(x, t));
+    q.push([Math.round(t * 1e5) / 1e5, v]); q.sort((x, y) => x[0] - y[0]);
+    (a.keys ||= {})[k] = q;
+  }
+
+  /** The diamond of a setting (or of a group of them) with a step to the keyframe before and after it. */
+  keyBtns(a, ks) {
+    const el = this.el, times = () => [...new Set(ks.flatMap((k) => keysOf(a, k).map((q) => q[0])))].sort((x, y) => x - y);
+    const go = (by) => { const t = this.keyTime(), l = times(), to = by < 0 ? l.filter((x) => x < t - 0.5 / FPS).pop() : l.find((x) => x > t + 0.5 / FPS); if (to !== undefined) this.goKey(to); };
+    const b = (t, title, f) => el("button", { type: "button", title, onclick: (e) => { e.preventDefault(); e.stopPropagation(); f(); } }, t);
+    const prev = b("\u2039", "To the keyframe before", () => go(-1)), next = b("\u203a", "To the next keyframe", () => go(1));
+    const dia = b("\u25c7", "", () => {
+      const t = this.keyTime();
+      if (times().some((x) => nowKey([x], t))) {
+        for (const k of ks) {
+          const v = adjustAt(a, k, t), q = keysOf(a, k).filter((x) => !nowKey(x, t));
+          if (q.length) a.keys[k] = q; else if (a.keys) { delete a.keys[k]; a[k] = v; }                // the last one gone: it stays at that value
+        }
+        if (a.keys && !Object.keys(a.keys).length) delete a.keys;
+      } else { const now = ks.map((k) => adjustAt(a, k, t)); ks.forEach((k, i) => this.setKey(a, k, t, now[i])); }
+      this.keyShow(); this.keepAdj();
+    });
+    this.keyUps.push(() => {
+      const l = times(), on = l.some((x) => nowKey([x], this.keyTime()));
+      prev.style.visibility = next.style.visibility = l.length ? "" : "hidden";
+      dia.textContent = on ? "\u25c6" : "\u25c7"; dia.classList.toggle("has", !!l.length);
+      dia.title = on ? "Remove the keyframe on this frame." : l.length ? "Add a keyframe on this frame. Changing the setting adds one too." : "Keyframes: add the first one on this frame. After that, move the playhead and change the setting to add more.";
+    });
+    return el("span", { class: "gvd-keys" }, prev, dia, next);
+  }
+
+  /** All the keyframes of an adjustment over the kept part of the video. */
+  keyLane(a, ks) {
+    const el = this.el, rail = el("div", { class: "gvd-krail" }), head = el("u", {}), lane = el("div", { class: "gvd-klane" }, rail,
+      el("button", { type: "button", class: "gve-btn gve-sm", title: "Remove all the keyframes of this adjustment. Its settings stay as they are on this frame.", onclick: () => {
+        for (const k of ks) if (keysOf(a, k).length) a[k] = this.val(a, k);
+        delete a.keys; this.keyShow(); this.keepAdj();
+      } }, "Clear"));
+    this.keyUps.push(() => {
+      const times = [...new Set(ks.flatMap((k) => keysOf(a, k).map((q) => q[0])))].sort((x, y) => x - y), h = this.host, len = Math.max(0.01, h.end - h.start), at = (t) => Math.min(100, Math.max(0, (t - h.start) / len * 100)) + "%";
+      lane.hidden = !times.length; if (!times.length) return;
+      head.style.left = at(this.keyTime());
+      const sig = JSON.stringify([times, h.start, h.end]);
+      if (sig !== rail.sig) { rail.sig = sig; rail.replaceChildren(head, ...times.map((t) => { const i = el("i", { title: `Keyframe at ${(t - h.start).toFixed(2)} s from the start. Click to go there.`, onclick: () => this.goKey(t) }); i.style.left = at(t); return i; })); }
+      [...rail.querySelectorAll("i")].forEach((x, n) => x.classList.toggle("on", nowKey([times[n]], this.keyTime())));
+    });
+    return lane;
+  }
+
+  /** To a keyframe: the middle of its frame, so the picture is surely that one. */
+  goKey(t) { this.host.seek(t + 0.02 / FPS); }
+
+  /** The settings, diamonds and lanes follow the playhead. */
+  keyShow() { for (const f of this.keyUps || []) f(); }
+
+  /** Levels the way Adobe's look: the histogram with black, mid and white handles under it, and the output bar with two.
+   *  Shown as 0 to 255; kept as 0 to 100 like the other adjustments. */
+  levelsBox(a, i) {
+    const el = this.el, get = (k) => +this.val(a, k), set = (k, v) => this.setVal(a, LEVEL_KEYS, k, v), n255 = (v) => Math.round(v * 2.55), clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+    const cv = el("canvas", { width: 512, height: 168, title: "How much of the picture is at each depth: far (black) on the left, near (white) on the right. With a mask picked, only what is inside it. Shows the paused frame." });
+    const hands = {}, nums = {};
+    const show = () => {
+      const b = get("black"), w = get("white"), at = { black: b, white: w, mid: b + (w - b) * 0.5 ** get("mid"), out_black: get("out_black"), out_white: get("out_white") };
+      for (const k in hands) hands[k].style.left = at[k] + "%";
+      for (const k in nums) if (document.activeElement !== nums[k]) nums[k].value = k === "mid" ? get("mid").toFixed(2) : n255(get(k));
+    };
+    const put = (k, v) => {                                  // v: 0 to 255, or the mids themselves
+      if (!Number.isFinite(v)) return show();
+      if (k === "mid") set(k, clamp(Math.round(v * 100) / 100, 0.1, 9.99));
+      else {
+        v = clamp(Math.round(v), 0, 255);
+        if (k === "black") v = Math.min(v, n255(get("white")) - 2); if (k === "white") v = Math.max(v, n255(get("black")) + 2);
+        set(k, v / 255 * 100);
+      }
+      show(); this.over.sync();
+    };
+    const drag = (k, x) => {                                 // x: 0 to 1 along the rail
+      if (k !== "mid") return put(k, x * 255);
+      const b = get("black") / 100, w = get("white") / 100, t = clamp((x - b) / (w - b), 0.001, 0.999);
+      put("mid", Math.log(t) / Math.log(0.5));
+    };
+    const rail = (keys) => {
+      const r = el("div", { class: "gvd-lvrail" });
+      for (const [k, c, title] of keys) { hands[k] = el("i", { title }); hands[k].style.setProperty("--c", c); r.append(hands[k]); }
+      const x = (e) => { const q = r.getBoundingClientRect(); return clamp((e.clientX - q.left) / q.width, 0, 1); };
+      let k = null, off = 0;
+      r.onpointerdown = (e) => {
+        if (e.button) return; e.preventDefault(); document.activeElement?.blur?.();
+        const p = x(e), far = (q) => Math.abs(p - parseFloat(hands[q[0]].style.left) / 100);
+        k = keys.find((q) => hands[q[0]] === e.target)?.[0]; off = k ? p - parseFloat(hands[k].style.left) / 100 : 0;
+        if (!k) { k = [...keys].sort((m, n) => far(m) - far(n))[0][0]; drag(k, p); }          // next to a handle: the nearest one comes
+        hands[k].classList.add("on"); r.setPointerCapture(e.pointerId);
+      };
+      r.onpointermove = (e) => { if (k) drag(k, clamp(x(e) - off, 0, 1)); };
+      r.onpointerup = r.onpointercancel = () => { if (!k) return; hands[k].classList.remove("on"); k = null; this.keepAdj(); };
+      return r;
+    };
+    const num = (k, title) => {
+      const n = nums[k] = el("input", { type: "number", title, min: k === "mid" ? 0.1 : 0, max: k === "mid" ? 9.99 : 255, step: k === "mid" ? 0.01 : 1 });
+      n.onchange = () => { const v = n.value === "" ? NaN : +n.value; n.blur(); put(k, v); this.keepAdj(); };
+      return n;
+    };
+    const T = { black: "Black: everything at or below this becomes black (farthest).", mid: "Mids: to the left makes the middle brighter (nearer), to the right darker (farther). 1.00 = leave it.", white: "White: everything at or above this becomes white (nearest).",
+      out_black: "What black is sent out as: nothing gets darker than this.", out_white: "What white is sent out as: nothing gets brighter than this." };
+    const box = el("div", { class: "gvd-lv" },
+      el("div", { class: "gvd-lvtop" }, el("span", {}, "input levels"), el("button", { class: "gve-btn gve-sm", title: "Put these levels back to where they change nothing.", onclick: () => { Object.assign(a, LEVELS); if (a.keys) { for (const k of LEVEL_KEYS) delete a.keys[k]; if (!Object.keys(a.keys).length) delete a.keys; } this.keyShow(); this.keepAdj(); } }, "Reset"), this.keyBtns(a, LEVEL_KEYS)),
+      cv, rail([["black", "#000", T.black], ["white", "#fff", T.white], ["mid", "#808080", T.mid]]), el("div", { class: "gvd-lvnums" }, num("black", T.black), num("mid", T.mid), num("white", T.white)),
+      el("div", { class: "gvd-lvtop", style: "margin-top:5px" }, el("span", {}, "output levels")), el("div", { class: "gvd-lvbar" }), rail([["out_black", "#000", T.out_black], ["out_white", "#fff", T.out_white]]),
+      el("div", { class: "gvd-lvnums" }, num("out_black", T.out_black), num("out_white", T.out_white)));
+    show(); this.keyUps.push(show);
+    this.hists.push({ cv, a, sig: "" }); this.histSoon();
+    return box;
+  }
+
+  histSoon() { clearTimeout(this.histTimer); this.histTimer = setTimeout(() => this.drawHists(), 120); }
+
+  /** Fill in the histograms that aren't up to date: another frame, or a change above them or to their mask. */
+  async drawHists() {
+    if (this.histBusy) { this.histAgain = true; return; }
+    this.histBusy = true;
+    for (const h of this.hists) {
+      const s = this.over.spot, list = this.depth.adjust || [], no = list.indexOf(h.a) + 1;
+      if (this.closed || !s || !no) continue;
+      const it = this.host.item, held = [h.a, ...list.slice(0, no - 1)].some((x) => x.mask);
+      const sig = JSON.stringify([s, no, list.slice(0, no - 1), h.a.mask, h.a.grow, h.a.feather, h.a.keys?.grow, h.a.keys?.feather, held ? [it.mask, it.mask_layers, it.mask_rotate] : 0, this.host.rotate, this.host.mirror]);
+      if (sig === h.sig) continue;
+      let bins = [];
+      try { const r = await post("/depth_hist", { ...this.body(), ...s, no }); if (r.ok) bins = r.bins; } catch { }
+      h.sig = sig;
+      const c = h.cv.getContext("2d"), W = h.cv.width, H = h.cv.height, top = [...bins].sort((x, y) => y - x)[3] || Math.max(1, ...bins);
+      c.clearRect(0, 0, W, H); c.fillStyle = "#c9ced8";
+      bins.forEach((v, k) => { const y = v ? Math.max(2, Math.min(1, v / top) * (H - 6)) : 0; c.fillRect(k * W / 256, H - y, W / 256, y); });
+      if (!bins.some((v) => v)) { c.fillStyle = "#8a909c"; c.font = "22px sans-serif"; c.textAlign = "center"; c.fillText(h.a.mask ? "the mask isn't on this frame" : "no depth on this frame", W / 2, H / 2 + 8); }
+    }
+    this.histBusy = false;
+    if (this.histAgain) { this.histAgain = false; this.histSoon(); }
+  }
+
+  adjList() {
+    this.hists = []; this.keyUps = [];
+    const el = this.el, list = this.depth.adjust || [], lay = this.layers();
+    this.adjListSig = JSON.stringify([lay, !!this.host.item.mask]);
+    const move = (i, by) => { const l = [...list], [x] = l.splice(i, 1); l.splice(i + by, 0, x); this.setAdj(l); };
+    const line = (a, k, label, title, max, unit, other = 0) => {
+      const lo = { grow: -300, amount: 1 }[k] || 0;
+      const num = el("input", { type: "number", min: lo, max, step: 1, value: a[k] ?? other }), bar = el("input", { type: "range", min: lo, max, step: 1, value: a[k] ?? other });
+      const put = (v) => {
+        v = Math.round(+v); if (!Number.isFinite(v)) v = Math.round(this.val(a, k));
+        v = Math.min(max, Math.max(lo, v));
+        if (k === "near") v = Math.max(v, Math.round(this.val(a, "far"))); if (k === "far") v = Math.min(v, Math.round(this.val(a, "near")));
+        this.setVal(a, [k], k, v); num.value = bar.value = v; this.over.sync();
+      };
+      this.keyUps.push(() => { const v = Math.round(this.val(a, k)); if (document.activeElement !== num) num.value = v; if (+bar.value !== v) bar.value = v; });
+      bar.oninput = () => put(bar.value); num.onchange = () => { const v = num.value; num.blur(); put(v === "" ? NaN : v); this.keepAdj(); }; num.onkeydown = (e) => { if (e.key === "Enter") num.blur(); }; bar.onchange = () => { put(bar.value); this.keepAdj(); };
+      return el("div", { class: "gvd-line", title }, el("span", {}, label), bar, num, el("span", { class: "u" }, unit), this.keyBtns(a, [k]));
+    };
+    const colorRow = (a) => {
+      const pick = el("input", { type: "color", class: "gvd-color", value: a.color || "#00ff00" }), hex = el("input", { type: "text", class: "gvd-hex", value: a.color || "#00ff00", maxlength: 7, spellcheck: "false" });
+      const put = (v) => { v = v.toLowerCase(); this.setVal(a, ["color"], "color", v); pick.value = hex.value = v; this.over.sync(); };
+      this.keyUps.push(() => { const v = this.val(a, "color"); if (document.activeElement !== hex) hex.value = v; if (pick.value !== v) pick.value = v; });
+      pick.oninput = () => put(pick.value); pick.onchange = () => { put(pick.value); this.keepAdj(); };
+      hex.onchange = () => { const m = /^#?([0-9a-f]{6})$/i.exec(hex.value.trim()); hex.blur(); put(m ? "#" + m[1] : this.val(a, "color")); this.keepAdj(); };
+      hex.onkeydown = (e) => { if (e.key === "Enter") hex.blur(); };
+      return el("div", { class: "gvd-line", title: "The color it is painted. It stays this color with invert on too." }, el("span", {}, "color"), pick, hex, this.keyBtns(a, ["color"]));
+    };
+    this.adjRows.replaceChildren(...(list.length ? list.map((a, i) => {
+      const on = el("input", { type: "checkbox", title: "On or off, to compare", onchange: () => { a.on = on.checked; box.classList.toggle("off", !a.on); this.keepAdj(); } });
+      on.checked = a.on !== false;
+      const opt = (v, t, off = false) => { const o = el("option", { value: v }, t); o.disabled = off; return o; };
+      const lost = a.mask && a.mask !== "all" && !lay.some((l) => l.id === a.mask);
+      const sel = el("select", { class: "gve-mkckpt", onchange: () => { a.mask = sel.value; this.adjList(); this.keepAdj(); } },
+        opt("", "none (whole picture)"), opt("all", this.host.item.mask ? "whole mask" : "whole mask (nothing masked yet)", !this.host.item.mask),
+        ...lay.map((l) => opt(l.id, `layer: ${l.name}${l.empty ? " (no mask yet)" : ""}`, l.empty)), ...(lost ? [opt(a.mask, "a layer that isn't there any more")] : []));
+      sel.value = a.mask || "";
+      const b = (t, title, f, off = false) => { const x = el("button", { class: "gve-btn gve-sm", title, onclick: f }, t); x.disabled = off; return x; };
+      const box = el("div", { class: "gvd-adj" + (on.checked ? "" : " off") },
+        el("div", { class: "gvd-adjtop" }, on, el("b", {}, { blur: "Blur", fill: "Fill", color: "Color Fill", levels: "Levels" }[a.kind] || "Threshold"),
+          b("\u25b2", "Do this one earlier", () => move(i, -1), i === 0), b("\u25bc", "Do this one later", () => move(i, 1), i === list.length - 1),
+          b("\u2715", "Remove this adjustment", () => this.setAdj(list.filter((x) => x !== a)))),
+        el("label", { class: "gvd-line", title: "Where this adjustment works. It follows the mask frame by frame. The Mask tab's layers show up here after Apply these Changes." }, el("span", {}, "mask"), sel),
+        ...(a.mask ? [line(a, "grow", "grow", "Widen the picked mask by this many pixels of the clip, or shrink it below 0, for this adjustment only. The mask itself doesn't change.", 300, "px"),
+          line(a, "feather", "feather", "Soft edge around the mask: solid inside, fading out over this width outside it. 0 = only a thin soft edge.", 300, "px")] : []),
+        ...(a.kind === "blur" ? [line(a, "amount", "amount", "How soft, in pixels of the clip.", 300, "px")] : a.kind === "fill" ? [line(a, "level", "depth", "The depth it is painted: 100 = nearest (white), 0 = farthest (black).", 100, "", 50)] : a.kind === "color" ? [colorRow(a)] : a.kind === "levels" ? [
+          this.levelsBox(a, i)] : [
+          line(a, "near", "near limit", "Anything nearer (brighter) than this is flattened to it. 100 = leave it.", 100, ""),
+          line(a, "far", "far limit", "Anything farther (darker) than this is flattened to it. 0 = leave it.", 100, "")]),
+        line(a, "opacity", "opacity", "How strong this adjustment is. 100 = all of it, 50 = half of it mixed with the depth below, 0 = nothing.", 100, "%", 100),
+        this.keyLane(a, [...(a.mask ? ["grow", "feather"] : []), ...({ blur: ["amount"], fill: ["level"], color: ["color"], levels: LEVEL_KEYS }[a.kind] || ["near", "far"]), "opacity"]));
+      return box;
+    }) : [el("div", { class: "gve-mkhint" }, "None: the depth map goes out as it was built.")]));
+    this.keyShow(); this.adjNote();
   }
 
   picks(f) { if (!this.d || this.run) return; this.pick = this.d.status.map(f); this.draw(); }
@@ -404,12 +772,13 @@ export class DepthMode {
     this.d.spans.forEach(([a, n], i) => { if (p >= a - 0.5 && p < a + Math.max(n, 1) + 0.5) k = i; });
     this.rowEls?.forEach((r, i) => r.classList.toggle("here", i === k));
     this.note.hidden = false;
-    this.note.textContent = this.over.shown ? `\u25e9 clip ${k + 1}: depth built` : k < 0 ? "\u25e9 outside the clips" : `\u25e9 clip ${k + 1}: no depth built yet`;
+    const live = liveAdjust(this.depth).length;
+    this.note.textContent = this.over.shown ? `\u25e9 clip ${k + 1}: depth built` + (live ? ` \u00b7 ${live} adjustment${live > 1 ? "s" : ""}${this.copying ? " (updating what plays\u2026)" : ""}` : "") : k < 0 ? "\u25e9 outside the clips" : `\u25e9 clip ${k + 1}: no depth built yet`;
   }
 
   show(on) {
     this.active = on;
-    if (on) this.load();
+    if (on) { if (this.adjListSig !== JSON.stringify([this.layers(), !!this.host.item.mask])) this.adjList(); this.load(); }
     else { this.note.hidden = true; this.badges(); }
   }
 
@@ -514,7 +883,7 @@ export class DepthMode {
   }
 
   close() {
-    this.closed = true; clearTimeout(this.armed);
+    this.closed = true; clearTimeout(this.armed); clearTimeout(this.adjTimer); clearTimeout(this.histTimer);
     for (const e of ["seeked", "timeupdate"]) this.host.media.removeEventListener(e, this.moved);
     this.over.drop(); this.d = null;
   }

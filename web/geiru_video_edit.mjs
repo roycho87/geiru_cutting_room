@@ -12,7 +12,7 @@
 // reference options are left out: the clip goes into the latent, and the whole frame is always sampled.
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
-import { DepthMode, ViewChecks } from "./geiru_video_depth.mjs?v=d3";       // depth maps, made with Rowan3D's H3Depth
+import { DepthMode, ViewChecks } from "./geiru_video_depth.mjs?v=d10";       // depth maps, made with Rowan3D's H3Depth
 
 const ROUTE = "/geiru_video";
 const H3_AREA = 768 * 1344;
@@ -34,11 +34,11 @@ const FIT = { clean: "shrink_grow", shrink: 12, min_pixels: 32, min_frames: 4, e
 function savedFit(item) { const f = item?.mask_whole?.fit; return { ...FIT, ...(f && typeof f === "object" ? f : {}) }; }
 /** The saved mask before any grow, for showing it apart from what grow added. Null on a mask with no grow, or one
  *  saved before this was kept. */
-/** The saved masked video: every fill, bottom first, with the mask it goes on. blocks = it follows what H3 re-makes. */
+/** The saved masked video: every fill, bottom first, with the mask it goes on. It keeps the mask's own shape: only the latent mask is fitted to H3's blocks. */
 function savedFills(item) {
   if (!item?.mask) return [];
-  if (+item.mask_v >= 2) return (item.mask_video || []).filter((g) => g.sprite).map((g) => ({ sprite: g.sprite, src: g.file, colour: g.fill === "blurred" ? "blur" : fillCss(g.fill, g.colour), blocks: !!g.blocks }));
-  return item.mask_info?.sprite ? [{ sprite: item.mask_info.sprite, src: item.mask, colour: item.mask_fill === "blurred" ? "blur" : fillCss(item.mask_fill, item.mask_fill_colour), blocks: true }] : [];
+  if (+item.mask_v >= 2) return (item.mask_video || []).filter((g) => g.sprite).map((g) => ({ sprite: g.sprite, src: g.file, colour: g.fill === "blurred" ? "blur" : fillCss(g.fill, g.colour)}));
+  return item.mask_info?.sprite ? [{ sprite: item.mask_info.sprite, src: item.mask, colour: item.mask_fill === "blurred" ? "blur" : fillCss(item.mask_fill, item.mask_fill_colour)}] : [];
 }
 /** The masked video's fills are see-through when there is something behind them to see. */
 const fillAlpha = (v) => v.video || v.depth ? 0.5 : 1;
@@ -51,8 +51,9 @@ function savedViews() {
 function savedCore(item) { const c = item?.mask_core; return +item?.mask_v >= 2 && c?.sprite?.file ? { sprite: c.sprite, src: c.file } : null; }
 const HOOKS = {};                       // set by openVideoEditor: what the Geiru Video Splitter node gives the editor
 
+// (timeoutMs: null = ComfyUI's page gives up on any request after 60 seconds otherwise; joining the layers of a long video can take longer)
 async function postApi(path, init = {}) {
-  return api.fetchApi(path.replace("/minimax_h3", ROUTE), { method: "POST", ...init });
+  return api.fetchApi(path.replace("/minimax_h3", ROUTE), { method: "POST", timeoutMs: null, ...init });
 }
 const keepSam = (keep) => postApi("/sam", { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ keep }) }).catch(() => { });
 async function uploadFile(file) { return { file: await HOOKS.upload(file, "geiru_video") }; }
@@ -361,10 +362,12 @@ const CSS = `
 .gve-mkmode .gve-btn:disabled{opacity:.4;cursor:default;}
 .gve-seg button:disabled{opacity:.4;cursor:default;}
 .gve-off{opacity:.38;pointer-events:none;}
-.gve-btn.gve-done,.gve-btn.gve-done:disabled{background:#1d3a2c;border-color:#2f7d57;color:#9be0bb;opacity:1;cursor:default;}
+.gve-btn.gve-done,.gve-btn.primary.gve-done,.gve-btn.primary.gve-done:hover,.gve-btn.gve-done:disabled{background:#1d3a2c;border-color:#2f7d57;color:#9be0bb;opacity:1;cursor:default;}
 .gve-btn.gve-busy,.gve-btn.gve-busy:disabled{filter:brightness(.55);opacity:1;cursor:progress;box-shadow:inset 0 2px 5px rgba(0,0,0,.6);}
 .gve-lyrset{border-top:1px solid #2e3440;margin-top:6px;padding-top:6px;display:flex;flex-direction:column;gap:5px;}
 .gve-mkoverlay{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;}
+.gve-mkqual{flex:0 0 auto!important;width:auto!important;padding:1px 3px;}
+.gve-mklbl[hidden]{display:none!important;}
 .gve-mknote{position:absolute;left:8px;bottom:8px;line-height:1.3;padding:2px 7px;border-radius:4px;
   background:rgba(8,10,14,.72);color:#9fe9f2;font-size:calc(10px * var(--gve-fs, 1));pointer-events:auto;
   cursor:help;font-family:system-ui,sans-serif;}
@@ -2092,9 +2095,6 @@ class TrimModal {
             title: "Show how far grow widened the mask: your mask in cyan, what your grow added in green, and what the latent grow adds in magenta (Latent mask settings).",
             onclick: () => { this.viewExp = this.viewExp === false; this.maskExpBtn.classList.toggle("on", this.viewExp !== false);
               this.refreshMaskLayer(); } }, "\u25d1 expansion")) : null,
-          this.canMask ? (this.maskRegenBtn = el("button", { class: "gve-btn gve-sm gve-mktab",
-            title: "Show the part MiniMax really re-makes. H3 reads the mask in 32-pixel blocks, so the grown mask is rounded out to whole blocks. This is close to the mask the node sends out: specks are also cleaned off, and it reaches one frame earlier and later.",
-            onclick: () => { this.showRegen = !this.showRegen; this.refreshMaskLayer(); } }, "\u25a6 regenerated")) : null,
           this.canMask ? (this.tabs = el("span", { class: "gve-tabs" }, ...[
             ["trim", "\u2702 Trim, crop & size", "Trim the front and the end, crop, turn, mirror and size the video."],
             ["mask", "\u25d0 Mask", "Mark the part of the picture MiniMax should re-make; the rest of the picture is kept."],
@@ -2199,7 +2199,11 @@ class TrimModal {
         try { localStorage.setItem(VIEW_KEY, JSON.stringify(this.views)); } catch { }
         this.refreshMaskLayer();
       });
-      this.viewBar?.append(this.checks.el);
+      const q = el("select", { class: "gve-mkckpt gve-mkqual", onchange: () => { setFullMask(q.value === "full"); q.blur(); this.refreshMaskLayer(); } },
+        el("option", { value: "fast" }, "fast"), el("option", { value: "full" }, "full"));
+      q.value = fullMask ? "full" : "fast";
+      this.qualityEl = el("label", { class: "gve-mklbl", hidden: true, title: "How saved masks and Auto Mask layers are shown while the video plays. Fast: a small copy, and on a long video not every frame has its own. Full: the real mask, every frame at its own size. Only changes what you see." }, "mask preview", q);
+      this.viewBar?.append(this.checks.el, this.qualityEl);
       this.depther = new DepthMode(this, { el, hooks: HOOKS, viewURL });
       this.depthSide.append(this.depther.side); this.depthUnder.append(this.depther.under);
     }
@@ -2243,8 +2247,7 @@ class TrimModal {
     const v = this.shown, any = v.mask || v.fill;
     this.maskShown = any;
     this.media.style.opacity = v.video ? "" : "0";
-    this.maskRegenBtn.hidden = this.maskExpBtn.hidden = !file || !v.mask;
-    this.maskRegenBtn.classList.toggle("on", !!this.showRegen);
+    this.maskExpBtn.hidden = !file || !v.mask || !!this.showRegen;        // (it colours the parts of the mask's own shape)
     if (this.maskLayer) {
       this.maskLayer.setLook(this.maskLook());
       this.maskLayer.show(any);
@@ -2257,10 +2260,11 @@ class TrimModal {
       this.depther.look();
     }
     if (!this.maskNote) {
-      this.maskNote = el("div", { class: "gve-mknote", title: OVERLAY_NOTE }, "\u25d0 mask preview \u2014 approximate");
+      this.maskNote = el("div", { class: "gve-mknote" });
       this.stageEl.append(this.maskNote);
     }
-    this.maskNote.hidden = !(this.maskLayer && any);
+    this.maskNote.hidden = this.qualityEl.hidden = !(this.maskLayer && any);
+    this.maskNote.textContent = fullMask ? "\u25d0 mask preview \u2014 full" : "\u25d0 mask preview \u2014 fast"; this.maskNote.title = fullMask ? FULL_NOTE : OVERLAY_NOTE;
     this.maskNote.style.pointerEvents = this.maskOn ? "none" : "";     // it sits on the picture being drawn on
     this.syncCrop();
   }
@@ -2417,8 +2421,16 @@ const fmtMB = (b) => `${(b / 1048576).toFixed(b < 10485760 ? 1 : 0)} MB`;
 let nudgeAt = 0, nudgeChecking = false;
 
 const OVERLAY_KEY = "geiruvs.maskOverlay";
-const OVERLAY_NOTE = "Mask preview: a low-resolution copy drawn for reference. The mask sent to the model is " +
-  "full resolution, so edges may differ slightly.";
+const OVERLAY_NOTE = "Fast mask preview: while the video plays, a small copy of the mask is drawn, and on a long video not every frame has its own. " +
+  "Set mask preview to full, under the picture, to see the real mask. The mask that is used is always the full one.";
+const FULL_NOTE = "Full mask preview: the saved mask itself, every frame at its own size.";
+const FULL_KEY = "geiruvs.maskFull";
+let fullMask = (() => { try { return localStorage.getItem(FULL_KEY) === "on"; } catch { return false; } })();
+function setFullMask(on) {
+  fullMask = !!on;
+  try { localStorage.setItem(FULL_KEY, on ? "on" : "off"); } catch { /* this session only */ }
+  if (!on) dropFull();
+}
 
 /** Whether saved masks are drawn over clips, in the editor and on loader cards. */
 function overlayOn() {
@@ -2461,6 +2473,80 @@ function exactFrame(file, frame, redraw, width = 640) {
   }, 120));
   return null;
 }
+/* Full quality: the mask itself, one bit per pixel, a piece of 48 frames at a time. Four pieces are held per mask (about
+ * 14 MB for a 1008 x 568 one) and one frame of it as a picture, so a long mask takes no more than a short one. */
+const fullMasks = new Map();
+const BITS = new Uint32Array(2048);
+for (let b = 0; b < 256; b++) for (let k = 0; k < 8; k++) BITS[b * 8 + k] = b >> (7 - k) & 1 ? 0xffffffff : 0;
+function dropFull(file = null) {
+  for (const [k, m] of [...fullMasks]) if (!file || k === file) { m.gone = true; m.runs.clear(); if (m.pic) m.pic.width = m.pic.height = 0; m.data = null; fullMasks.delete(k); }
+}
+/** Frame `frame` (from the start of the video) of a saved mask: a canvas, EMPTY when nothing is masked on it, or null while it is still coming. */
+function fullFrame(file, frame, redraw) {
+  if (!file || !Number.isFinite(frame) || frame < 0) return null;
+  let m = fullMasks.get(file);
+  const now = performance.now();
+  if (!m) fullMasks.set(file, m = { runs: new Map(), about: null, asked: null, pic: null, data: null, at: -1, any: false, used: now });
+  m.used = now;
+  for (const [k, o] of [...fullMasks]) if (o !== m && now - o.used > 5000) dropFull(k);          // not on the picture any more
+  const get = (at, key) => {                              // at: a frame of the video in the piece that is wanted
+    if (m.runs.has(key)) return;
+    m.runs.set(key, null);
+    (async () => {
+      try {
+        const r = await fetch(api.apiURL(`${ROUTE}/mask_run?file=${encodeURIComponent(file)}&frame=${at}`));
+        if (!r.ok) throw 0;
+        const about = JSON.parse(r.headers.get("X-Geiru-Mask")), bits = new Uint8Array(await r.arrayBuffer());
+        if (m.gone) return;
+        m.about = about;
+        if (key === "?") { m.runs.delete("?"); if (bits.length) m.runs.set(Math.floor((at - about.first) / about.run), bits); }
+        else if (m.runs.has(key)) m.runs.set(key, bits);
+        redraw?.();
+      } catch { setTimeout(() => m.runs.delete(key), 3000); }                  // tried again a little later; the fast copy shows meanwhile
+    })();
+  };
+  if (!m.about) { get(frame, "?"); return null; }
+  const { w, h, first, count, run } = m.about, f = frame - first;
+  if (f < 0 || f >= count) return EMPTY;
+  const n = Math.floor(f / run);
+  for (const k of [...m.runs.keys()]) if (k !== "?" && (k < n - 1 || k > n + 2)) m.runs.delete(k);
+  get(frame, n); if ((n + 1) * run < count) get(first + (n + 1) * run, n + 1);
+  const bits = m.runs.get(n);
+  if (!bits) return null;
+  if (m.at !== f) {
+    if (!m.pic) { m.pic = document.createElement("canvas"); m.pic.width = w; m.pic.height = h; m.data = m.pic.getContext("2d").createImageData(w, h); }
+    const px = new Uint32Array(m.data.data.buffer), row = Math.ceil(w / 8), from = (f - n * run) * row * h;
+    px.fill(0); m.any = false;
+    for (let y = 0; y < h; y++) for (let x = 0; x < row; x++) {
+      const b = bits[from + y * row + x];
+      if (!b) continue;
+      m.any = true;
+      for (let k = 0, o = y * w + x * 8, z = Math.min(8, w - x * 8); k < z; k++) px[o + k] = BITS[b * 8 + k];
+    }
+    if (m.any) m.pic.getContext("2d").putImageData(m.data, 0, 0);
+    m.at = f;
+  }
+  return m.any ? m.pic : EMPTY;
+}
+/** A saved mask's own frame, when there is one to show: always in full quality, otherwise only when the video stands still. */
+const ownFrame = (video, file, frame, redraw, small) =>
+  (fullMask && !small && fullFrame(file, frame, redraw)) || (video?.paused ? exactFrame(file, frame, redraw, small ? 320 : 640) : null);
+
+/* The time of the picture that is really on screen. While a video plays, currentTime is already a little further, enough
+ * to put the mask of the next frame on it. Only looked at in full quality. */
+const onScreen = new WeakMap();
+function shownTime(video) {
+  const now = video.currentTime || 0;
+  if (!fullMask || video.paused || !video.requestVideoFrameCallback) return now;
+  let s = onScreen.get(video);
+  if (!s) onScreen.set(video, s = { t: null, on: false });
+  if (!s.on) {
+    s.on = true; s.t = null;
+    const tick = (_n, m) => { s.t = m.mediaTime; if (fullMask && !video.paused) video.requestVideoFrameCallback(tick); else s.on = false; };
+    video.requestVideoFrameCallback(tick);
+  }
+  return s.t !== null && Math.abs(s.t - now) < 0.25 ? s.t : now;
+}
 /** The sprite tile nearest to frame f (frames from the sprite's start), or -1 outside it. */
 function nearestTile(sprite, f) {
   const step = sprite.step || 1;
@@ -2483,6 +2569,7 @@ function spriteImage(file) {
 
 /** The editor closed: let go of its mask pictures. The node's own viewer has its own, smaller ones. */
 function dropMaskPictures() {
+  dropFull();
   spriteCache.clear(); spriteUsed.clear();
   for (const t of exactTimers.values()) clearTimeout(t);
   exactTimers.clear();
@@ -2555,7 +2642,8 @@ function maskOverlay(video, box, sprite, fit, { append = false, onMissing = null
     ctx.clearRect(0, 0, W, H);
     const main = paint ? null : picture(sprite.file, img);
     if (!on || (!paint && !main)) return;
-    const f = paint ? 0 : Math.round((video.currentTime || 0) * TRIM_FPS) - (sprite.start || 0);
+    const now = small ? video.currentTime || 0 : shownTime(video);
+    const f = paint ? 0 : Math.round(now * TRIM_FPS) - (sprite.start || 0);
     const i = paint ? 0 : nearestTile(sprite, f);
     let dx = 0, dy = 0, dw = W, dh = H;
     if (fit === "contain") {
@@ -2564,30 +2652,10 @@ function maskOverlay(video, box, sprite, fit, { append = false, onMissing = null
       dw = vw * k; dh = vh * k; dx = (W - dw) / 2; dy = (H - dh) / 2;
     }
     // stopped on a frame: the exact frame, once it has come in
-    const exact = !paint && video.paused && sprite.src ? exactFrame(sprite.src, f + (sprite.start || 0), draw, small ? 320 : 640) : null;
+    const exact = !paint && sprite.src ? ownFrame(video, sprite.src, f + (sprite.start || 0), draw, small) : null;
     const covered = look.tint !== false && (paint || (i >= 0 && exact !== EMPTY));
     // the masked video: the fills, solid, under the tint
     const lend = {
-      /** round a mask out to what H3 re-makes: the latent grow, then whole 32-pixel blocks */
-      blocks(c) {
-        if (!look.frameW) return;
-        const x = c.getContext("2d"), px = (Number.isFinite(look.fit) ? look.fit : FIT.grow) * dw / look.frameW, cell = 32 * dw / look.frameW;
-        x.globalCompositeOperation = "source-over";
-        for (let r = 0; px >= 1 && r < px;) {
-          const s = Math.min(r + 1, px - r); fresh(tint, W, H).drawImage(c, 0, 0);
-          for (const [a, b] of [[s, 0], [-s, 0], [0, s], [0, -s]]) x.drawImage(tint, a, b);
-          r += s;
-        }
-        if (cell < 2) return;
-        const cw = Math.max(1, Math.ceil(dw / cell)), ch = Math.max(1, Math.ceil(dh / cell)), s2 = fresh(cells, cw, ch);
-        s2.drawImage(c, dx, dy, dw, dh, 0, 0, dw / cell, dh / cell);
-        const d = s2.getImageData(0, 0, cw, ch);
-        for (let p = 3; p < d.data.length; p += 4) d.data[p] = d.data[p] > 0 ? 255 : 0;
-        s2.putImageData(d, 0, 0);
-        x.clearRect(0, 0, W, H); x.imageSmoothingEnabled = false;
-        x.save(); x.beginPath(); x.rect(dx, dy, dw, dh); x.clip(); x.drawImage(cells, 0, 0, cw, ch, dx, dy, cw * cell, ch * cell); x.restore();
-        x.imageSmoothingEnabled = true;
-      },
       colour(c, how) {
         const x = c.getContext("2d"); x.globalCompositeOperation = "source-in";
         if (how === "blur" && !look.turned && video.readyState >= 2) { x.filter = `blur(${Math.max(1, dw / 40)}px)`; x.drawImage(video, dx, dy, dw, dh); x.filter = "none"; }
@@ -2596,17 +2664,16 @@ function maskOverlay(video, box, sprite, fit, { append = false, onMissing = null
       },
     };
     const fx = fresh(face, W, H);
-    look.paintOutput?.(fx, video.currentTime || 0, dx, dy, dw, dh, lend);
+    look.paintOutput?.(fx, now, dx, dy, dw, dh, lend);
     for (const g of look.output || []) {
       const pic = picture(g.sprite.file);
       if (!pic) { if (!small) spriteImage(g.sprite.file).addEventListener("load", draw, { once: true }); continue; }
-      const gf = Math.round((video.currentTime || 0) * TRIM_FPS) - (g.sprite.start || 0), gi = nearestTile(g.sprite, gf);
-      const ge = video.paused && g.src ? exactFrame(g.src, gf + (g.sprite.start || 0), draw, small ? 320 : 640) : null;
+      const gf = Math.round(now * TRIM_FPS) - (g.sprite.start || 0), gi = nearestTile(g.sprite, gf);
+      const ge = g.src ? ownFrame(video, g.src, gf + (g.sprite.start || 0), draw, small) : null;
       if (gi < 0 || ge === EMPTY) continue;
       const w = fresh(work, W, H);
       if (ge) w.drawImage(ge, dx, dy, dw, dh);
       else w.drawImage(pic.im, (gi % g.sprite.cols) * g.sprite.tw * pic.k, Math.floor(gi / g.sprite.cols) * g.sprite.th * pic.k, g.sprite.tw * pic.k, g.sprite.th * pic.k, dx, dy, dw, dh);
-      if (g.blocks) lend.blocks(work);
       lend.colour(work, g.colour);
       fx.drawImage(work, 0, 0);
     }
@@ -2615,14 +2682,14 @@ function maskOverlay(video, box, sprite, fit, { append = false, onMissing = null
     if (covered) {
       const w = fresh(work, W, H);
       fresh(base, W, H);
-      if (paint) paint(base.getContext("2d"), video.currentTime || 0, dx, dy, dw, dh, { grown: false });
+      if (paint) paint(base.getContext("2d"), now, dx, dy, dw, dh, { grown: false });
       else if (exact) base.getContext("2d").drawImage(exact, dx, dy, dw, dh);
       else base.getContext("2d").drawImage(main.im, (i % sprite.cols) * sprite.tw * main.k, Math.floor(i / sprite.cols) * sprite.th * main.k,
         sprite.tw * main.k, sprite.th * main.k, dx, dy, dw, dh);
       // grow: the mask stamped around a ring of offsets is its dilation
       const g = look.grow && look.frameW ? look.grow * dw / look.frameW : 0;
       const rings = g >= 1 ? [g, g / 2] : [];
-      if (paint) paint(w, video.currentTime || 0, dx, dy, dw, dh, { grown: true });   // each layer with its own grow
+      if (paint) paint(w, now, dx, dy, dw, dh, { grown: true });   // each layer with its own grow
       else w.drawImage(base, 0, 0);
       for (const rad of rings) {
         for (let a = 0; a < 16; a++) w.drawImage(base, rad * Math.cos(a * Math.PI / 8), rad * Math.sin(a * Math.PI / 8));
@@ -2641,7 +2708,7 @@ function maskOverlay(video, box, sprite, fit, { append = false, onMissing = null
         if (cs && !cp && !small) spriteImage(cs.file).addEventListener("load", draw, { once: true });
         if (cp) {                                         // a saved mask has its grow in it: the mask before it comes on its own
           const cf = f + (sprite.start || 0) - (cs.start || 0), ci = nearestTile(cs, cf);
-          const ce = video.paused && look.core.src ? exactFrame(look.core.src, cf + (cs.start || 0), draw, small ? 320 : 640) : null;
+          const ce = look.core.src ? ownFrame(video, look.core.src, cf + (cs.start || 0), draw, small) : null;
           const b = fresh(base, W, H);
           if (ce && ce !== EMPTY) b.drawImage(ce, dx, dy, dw, dh);
           else if (ci >= 0 && !ce) b.drawImage(cp.im, (ci % cs.cols) * cs.tw * cp.k, Math.floor(ci / cs.cols) * cs.th * cp.k, cs.tw * cp.k, cs.th * cp.k, dx, dy, dw, dh);
@@ -2661,17 +2728,15 @@ function maskOverlay(video, box, sprite, fit, { append = false, onMissing = null
       const cell = look.block && look.frameW ? look.block * dw / look.frameW : 0;
       if (cell >= 2) {
         // the area H3 regenerates: any patch the mask touches, whole
-        const cw = Math.max(1, Math.ceil(dw / cell)), ch = Math.max(1, Math.ceil(dh / cell));
-        const small = document.createElement("canvas");
-        small.width = cw; small.height = ch;
-        const s2 = small.getContext("2d");
-        s2.drawImage(work, dx, dy, dw, dh, 0, 0, cw, ch);
+        const cw = Math.max(1, Math.ceil(dw / cell - 0.01)), ch = Math.max(1, Math.ceil(dh / cell - 0.01)), s2 = fresh(cells, cw, ch);
+        s2.drawImage(work, dx, dy, dw, dh, 0, 0, dw / cell, dh / cell);
         const px = s2.getImageData(0, 0, cw, ch);
         for (let p = 3; p < px.data.length; p += 4) px.data[p] = px.data[p] > 0 ? 255 : 0;
         s2.putImageData(px, 0, 0);
         w.clearRect(0, 0, W, H);
         w.imageSmoothingEnabled = false;
-        w.drawImage(small, 0, 0, cw, ch, dx, dy, cw * cell, ch * cell);
+        w.save(); w.beginPath(); w.rect(dx, dy, dw, dh); w.clip();
+        w.drawImage(cells, 0, 0, cw, ch, dx, dy, cw * cell, ch * cell); w.restore();
       }
       const two = parts && cell < 2;                // Roy's Preview Mask Expansion: the mask cyan, its own grow green, the latent grow magenta
       tx.drawImage(work, 0, 0);
@@ -2708,12 +2773,12 @@ function maskOverlay(video, box, sprite, fit, { append = false, onMissing = null
     }
     for (let k = look.solid ? 4 : 1; k > 0; k--) ctx.drawImage(face, 0, 0);       // alone on black: at full strength
     // what only the masked video gets, in its own fill colour
-    look.fills?.(ctx, video.currentTime || 0, dx, dy, dw, dh);
+    look.fills?.(ctx, now, dx, dy, dw, dh);
     for (const x of look.extras || []) {
       const pic = picture(x.sprite.file);
       if (!pic) { if (!small) spriteImage(x.sprite.file).addEventListener("load", draw, { once: true }); continue; }
-      const xf = Math.round((video.currentTime || 0) * TRIM_FPS) - (x.sprite.start || 0), xi = nearestTile(x.sprite, xf);
-      const xe = video.paused && x.src ? exactFrame(x.src, xf + (x.sprite.start || 0), draw, small ? 320 : 640) : null;
+      const xf = Math.round(now * TRIM_FPS) - (x.sprite.start || 0), xi = nearestTile(x.sprite, xf);
+      const xe = x.src ? ownFrame(video, x.src, xf + (x.sprite.start || 0), draw, small) : null;
       if (xi < 0 || xe === EMPTY) continue;
       const tc = fresh(tint, W, H);
       if (xe) tc.drawImage(xe, dx, dy, dw, dh);
@@ -3198,7 +3263,14 @@ this.fillIn = el("input", { type: "checkbox", checked: this.fillHoles,
         el("label", { class: "gve-mklbl", title: "One fill for everything in the modified_video output, in place of each layer's own fill. Leave it on each layer's own to use the layers' fills." },
           "mask fill", this.fillSel), this.fillPick, this.fillSwatch,
         el("button", { class: "gve-btn", title: "How the node cleans the finished mask, grows it and fits it to MiniMax H3's latent. The defaults are right for most masks.",
-          onclick: () => this.openFit() }, "Latent mask settings")));
+          onclick: () => this.openFit() }, "Latent mask settings"),
+        el("label", { class: "gve-mklbl", title: "Off: the mask in its own shape. On: the blocked mask that is sent to the sampler. MiniMax reads its mask in 32-pixel blocks, so the grown mask is rounded out to whole blocks. Close to what is sent: specks are also cleaned off, and it reaches a few frames earlier and later. Only changes what you see." },
+          this.pixelIn = el("input", { type: "checkbox", onchange: () => {
+            const h = this.host; h.showRegen = this.pixelIn.checked;
+            if (h.showRegen && !h.shown?.mask) h.views[h.tab] = { ...h.views[h.tab], mask: true };       // there has to be something to see
+            h.refreshMaskLayer();
+          } }), "Show Latent Pixel Mask")));
+    this.pixelIn.checked = !!this.host.showRegen;
     // the buttons (and what they report) sit under the mask settings box, not along the bottom
     this.actBox = el("div", { class: "gve-mkui gve-actbox" },
       el("div", { class: "gve-tmfoot act" },
@@ -4125,8 +4197,8 @@ this.fillIn = el("input", { type: "checkbox", checked: this.fillHoles,
     ctx.globalAlpha = 0.85; ctx.drawImage(acc, 0, 0); ctx.globalAlpha = 1;
   }
 
-  /** The masked video as it is being edited: every layer that goes to it, bottom first, in its fill. Layers that go to
-   *  both are rounded out to what H3 re-makes, like the node does. h: what maskOverlay lends for that. */
+  /** The masked video as it is being edited: every layer that goes to it, bottom first, in its fill and its own shape.
+   *  h: what maskOverlay lends for the colours. */
   paintOutput(ctx, t, dx, dy, dw, dh, h) {
     const acc = this.scratch(ctx.canvas, "acc"), a = acc.getContext("2d");
     a.globalCompositeOperation = "source-over"; a.clearRect(0, 0, acc.width, acc.height);
@@ -4136,7 +4208,6 @@ this.fillIn = el("input", { type: "checkbox", checked: this.fillHoles,
       c.globalCompositeOperation = "source-over"; c.clearRect(0, 0, tmp.width, tmp.height);
       if (!this.paintLayer(c, layer, frameTime(t), dx, dy, dw, dh)) continue;
       this.dress(tmp, layer, fw ? (+layer.grow || 0) * dw / fw : 0, dx, dy, dw, dh);
-      if (layer.mode !== "cut" && layer.to !== "video") h.blocks(tmp);
       a.globalCompositeOperation = "destination-out"; a.drawImage(tmp, 0, 0); a.globalCompositeOperation = "source-over";
       if (layer.mode === "cut") continue;
       const how = this.fill === "layers" ? layer.fill : this.fill;
@@ -4158,7 +4229,7 @@ this.fillIn = el("input", { type: "checkbox", checked: this.fillHoles,
         return false;
       }
       const f = Math.round(t * TRIM_FPS) - (sp.start || 0), i = nearestTile(sp, f);
-      const ex = this.host.media?.paused && layer.result ? exactFrame(layer.result, f + (sp.start || 0), () => this.redraw()) : null;
+      const ex = layer.result ? ownFrame(this.host.media, layer.result, f + (sp.start || 0), () => this.redraw()) : null;
       if (i < 0 || ex === EMPTY) return false;
       if (ex) c.drawImage(ex, dx, dy, dw, dh);
       else c.drawImage(img, (i % sp.cols) * sp.tw, Math.floor(i / sp.cols) * sp.th, sp.tw, sp.th, dx, dy, dw, dh);

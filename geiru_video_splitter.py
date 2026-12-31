@@ -481,45 +481,35 @@ def mask_cells(state, pix, size, L):
     return hard, hard, counts
 
 
-def video_areas(state, load, size, n, counts=None, pad=0):
+def video_areas(state, load, size, n, pad=0):
     """The modified_video output's fills for n frames: [(area float [n, H, W], fill settings)], bottom first. `load(file)`
-    gives a saved mask's pixels for these frames. With `counts` (a clip) the blocks follow the latent's frames, as
-    the sampler re-makes them; without (a whole-video export) they are worked out frame by frame. `pad` = `load` gives
-    this many frames more on each side, so the mask is fitted the same across the pieces an export is made in."""
+    gives a saved mask's pixels for these frames. The fills have the mask's own shape, with its own grow: only the latent
+    mask is fitted to H3's blocks. The specks that are cleaned off the latent mask aren't filled either. `pad` = `load`
+    gives this many frames more on each side, so the cleaning is the same across the pieces an export is made in."""
     tw, th = size
     out, fit = [], fit_settings(state)
-    if not layered(state):
+    if not layered(state):                                  # an older mask: one grow and invert for everything
         pix = load(None)
         if pix is None:
             return out
         grow = float(state.get("mask_grow") if state.get("mask_grow") is not None else 25)
-        cells = fit_mask(grow_mask((pix > 0.5).float(), round(grow * pix.shape[-1] / tw)), size, fit, bool(state.get("mask_invert")))
-        groups = [(cells, True, state)]
+        m = grow_mask((pix > 0.5).float(), round(grow * pix.shape[-1] / tw))
+        groups = [(clean_mask(1.0 - m if state.get("mask_invert") else m, m.shape[-1] / tw, fit), state)]
     else:
-        groups, made = [], None
+        groups, clean = [], None
         for g in state.get("mask_video") or []:
             pix = load(g.get("file"))
             if pix is None or not bool((pix > 0.5).any()):
                 continue
-            st = {"mask_fill": g.get("fill"), "mask_fill_colour": g.get("colour"), "feather": g.get("feather")}
-            blocks = bool(g.get("blocks"))
-            if blocks:                                      # follows what the sampler re-makes
-                if made is None:
+            if g.get("blocks"):                             # a layer that goes to the latent mask too
+                if clean is None:
                     whole = load(None)
-                    made = fit_mask(whole, size, fit) if whole is not None else False
-                pix = fit_mask(pix, size, fit, clean=False)
-                pix = pix * made if made is not False else pix
-            groups.append((pix, blocks, st))
-    for m, blocks, st in groups:
-        if pad:
-            m = m[pad:pad + n]
-        if not blocks:
-            area = torch.cat([resize_mask((m[i:i + CHUNK] > 0.5).float(), tw, th) for i in range(0, n, CHUNK)])
-        elif counts:
-            area = (cells_to_frames(fit_latent(m, counts, fit), counts, size, n) > 0).float()
-        else:
-            area = torch.cat([F.interpolate((m[i:i + CHUNK][:, None] > 0).float(), size=(th, tw), mode="nearest")[:, 0]
-                              for i in range(0, n, CHUNK)])
+                    clean = clean_mask(whole, whole.shape[-1] / tw, fit) if whole is not None else False
+                pix = pix * clean if clean is not False else pix
+            groups.append((pix, {"mask_fill": g.get("fill"), "mask_fill_colour": g.get("colour"), "feather": g.get("feather")}))
+    for m, st in groups:
+        m = m[pad:pad + n] if pad else m
+        area = torch.cat([resize_mask((m[i:i + CHUNK] > 0.5).float(), tw, th) for i in range(0, n, CHUNK)])
         if bool((area > 0.5).any()):
             out.append((soften(area, float(st.get("feather") or 0)), st))
     return out
@@ -843,12 +833,8 @@ class GeiruVideoSplitter:
         mask = cells_to_frames(cells, counts, size, L) if cells is not None else torch.zeros((L, size[1], size[0]), dtype=torch.float32)
         if depth is not None:
             masked = depth
-        elif layered(state):
-            masked = paint_fills(frames, video_areas(state, load, size, L, counts))
-        elif hard is not None:
-            masked = fill_frames(frames, cells_to_frames(hard, counts, size, L), state)
         else:
-            masked = frames
+            masked = paint_fills(frames, video_areas(state, load, size, L))
         av, note = None, ""
         if output_wired(prompt, unique_id, 3):
             if video_vae == "none":
@@ -862,7 +848,7 @@ class GeiruVideoSplitter:
                    (", sound kept" if kept_sound else ", sound made fresh")
         print(f"[{WHO}] shot {shot} ({how}) -> clip {shot} of {len(c['clips'])}: {c['s']:.2f}-{c['e']:.2f}s of the kept "
               f"video, {L} frames at {size[0]}x{size[1]}" + (f", last {c['pad']:.2f}s holds the last frame" if c["pad"] > 0.005 else "")
-              + (", modified_video: depth map" if depth is not None else "") + note + f" ({time.perf_counter() - t:.1f}s)")
+              + (", modified_video: depth map" + (f" with {k} adjustment{'s' if k > 1 else ''}" if (k := len(vdepth.adjustments(state))) else "") if depth is not None else "") + note + f" ({time.perf_counter() - t:.1f}s)")
         return {"ui": {"geiru_shot": [shot], "geiru_wired": [wired]},
                 "result": (make_video(frames, audio if has_sound else None), make_video(masked, audio if has_sound else None), L, av, mask)}
 
@@ -951,12 +937,7 @@ def masked_clip(state, frames, pix, c, limit):
         got = clip_mask_pixels(state, c["a"], c["real"], c["info"], limit, file=file)
         return None if got is None else fit_length(got, L)
 
-    if layered(state):
-        return paint_fills(frames, video_areas(state, load, size, L, latent_counts(L)))
-    if pix is None:
-        return frames
-    _cells, hard, counts = mask_cells(state, pix, size, L)
-    return fill_frames(frames, cells_to_frames(hard, counts, size, L), state) if bool(hard.any()) else frames
+    return paint_fills(frames, video_areas(state, load, size, L))
 
 
 def split_and_save(b, progress):
@@ -1338,6 +1319,15 @@ try:
             return web.Response(status=204)
         return web.Response(body=png, content_type="image/png", headers={"Cache-Control": "max-age=600"})
 
+    async def _mask_run(request):
+        q = request.rel_url.query
+        try:
+            about, bits = await asyncio.to_thread(vmask.mask_run, q.get("file", ""), int(q.get("frame", "0")))
+        except Exception:
+            return web.Response(status=404)
+        return web.Response(body=bits, content_type="application/octet-stream",
+                            headers={"Cache-Control": "no-store", "X-Geiru-Mask": json.dumps(about)})
+
     async def _depth_frame(request):
         q = request.rel_url.query
         try:
@@ -1348,10 +1338,24 @@ try:
             return web.Response(status=204)
         return web.Response(body=jpg, content_type="image/jpeg", headers={"Cache-Control": "max-age=600"})
 
+    async def _depth_look(request):
+        b = await _body(request)
+        try:
+            jpg = await asyncio.to_thread(vdepth.look_jpg, b)
+        except Exception as e:
+            return web.json_response({"ok": False, "error": str(e)})
+        if jpg is None:
+            return web.Response(status=204)
+        return web.Response(body=jpg, content_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
     routes.get(ROUTE + "/mask_frame")(_mask_frame)
+    routes.get(ROUTE + "/mask_run")(_mask_run)
     routes.get(ROUTE + "/depth_frame")(_depth_frame)
     routes.post(ROUTE + "/sam")(_json(lambda b: vmask.keep_sam(b.get("keep"))))
     routes.post(ROUTE + "/depth_info")(_json(vdepth.info))
+    routes.post(ROUTE + "/depth_look")(_depth_look)
+    routes.post(ROUTE + "/depth_hist")(_json(vdepth.look_hist))
+    routes.post(ROUTE + "/depth_look_copy")(_json(vdepth.look_copy))
     routes.get(ROUTE + "/depth_status")(_json(lambda b: vdepth.status()))
     routes.post(ROUTE + "/depth_delete")(_json(lambda b: vdepth.delete(parse_state(b.get("state")))))
     routes.post(ROUTE + "/describe")(_json(lambda b: {"ok": True, "item": describe(str(b.get("file") or ""))}))

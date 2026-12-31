@@ -283,6 +283,8 @@ The mask is built from layers, newest on top. **Add** puts a layer's area into t
 2. **Grow:** the mask grows 36 pixels, and one frame earlier and later.
 3. **Fit to 32-pixel blocks:** that's how H3 reads a mask. With the defaults, every block is fully re-made or fully kept.
 
+**Show Latent Pixel Mask**, next to that button, shows the mask in the blocks the sampler gets. Off, you see its own shape. The masked video always follows the mask's own shape.
+
 - **Auto Mask:** click what you want masked (a green dot), right-click what to leave out (a red dot), or type what it is, then press **Run Auto**. It uses SAM 3.1 through ComfyUI's own SAM 3 nodes, one clip at a time, and carries the mask from clip to clip.
   - **Run on:** Whole video, This clip, or From here to the end. A partial run only changes the clips that run. The clips under the timeline show which ones those are.
   - **resize longest to** shrinks the video before SAM looks at it. The mask is still saved at full size.
@@ -291,10 +293,10 @@ The mask is built from layers, newest on top. **Add** puts a layer's area into t
 - **Ellipse, rectangle and polygon** shapes, with keyframes.
 - **Brush** to paint or erase.
 - **Upload alpha mask:** a black-and-white mask video made in another program. Press **Export base video** first and draw your mask on that file, so it lines up.
-- **Layer settings:** each layer has its own **grow** (widens it), **feather** (softens the edge of its fill in the masked video; it doesn't change what MiniMax re-makes), **fill holes**, **invert** and **mask fill** (the colour that covers it in the masked video). **goes to** picks where the layer counts: **both**, **latent mask only** (re-made by MiniMax, the masked video stays clean there) or **masked video only** (covered in the masked video, kept by MiniMax).
+- **Layer settings:** each layer has its own **grow** (widens it, in the masked video too), **feather** (softens the edge of its fill in the masked video; it doesn't change what MiniMax re-makes), **fill holes**, **invert** and **mask fill** (the colour that covers it in the masked video). **goes to** picks where the layer counts: **both**, **latent mask only** (re-made by MiniMax, the masked video stays clean there) or **masked video only** (covered in the masked video, kept by MiniMax).
 - **Mask settings** apply on top of the layers, to the whole mask: grow, feather, fill holes, invert, one mask fill for every layer, and **strength** (100% = fully re-made, lower keeps part of the original). All start at no effect, strength at 100%. **grow** is added on top of the grow in Latent mask settings.
 - The preview colours: **cyan** is your mask, **green** is what your grow added, **magenta** is what the latent grow adds. A mask saved before 1.5.5 shows its grow in cyan too, until you Apply it again.
-- The preview draws each layer with its own settings. While playing it can be a frame or two off on long videos; when you stop, it shows the exact frame.
+- **mask preview**, next to the checkboxes under the picture, sets how the mask looks while the video plays. **fast** draws a small copy that can be a few frames off on long videos. **full** draws the real mask on every frame. Either way, when you stop, you see the exact frame.
 - **Apply these Changes** saves the mask onto the video. The button says **Changes Applied** when everything is saved. The main node then shows the mask on the preview and the timeline.
 - **Export masked video** saves the kept video with the fills, as one file. **Export masked clips** cuts every clip like Split and save, with the fills, into `output/prepped_video/<split name>_masked/`.
 - **Remove mask from video** takes the saved mask off (your layers stay, and Apply puts it back). **Delete all layers** clears the layers (the saved mask stays until you Apply).
@@ -319,8 +321,25 @@ Turns the clips into depth maps, near bright and far dark, so the reference only
 - Each clip is saved as it finishes. **Stop** only loses the one in progress.
 - **needs a rebuild** shows up when you change the crop, rotation, mirror, size, motion detail or models. Moving the start usually needs one too. Changing the clip length or overlap doesn't.
 - **size:** same as the clips, or smaller and much faster. **motion detail:** how finely small, fast things are followed. **invert:** near is dark; no rebuild needed.
-- **Export depth video** and **Export depth clips** save them as files. **Delete depth files** frees the disk space.
+- **Depth adjustments** change the depth maps without a rebuild (see below).
+- **Export depth video** and **Export depth clips** save them as files, with the adjustments. **Delete depth files** frees the disk space.
 - The depth models are unloaded when the build is done.
+
+**Depth adjustments** hide or change details in the depth map, like a backpack your character shouldn't have. Add as many as you want; they're done from top to bottom.
+
+| Adjustment | What it does |
+|---|---|
+| **Blur** | Smooths out straps, folds and lumps |
+| **Threshold** | Flattens everything nearer than the near limit, or farther than the far limit |
+| **Fill** | Paints the area one flat depth (a grey) |
+| **Color Fill** | Paints the area one flat colour |
+| **Levels** | Black, mids and white with a histogram, and output black and white |
+
+- **mask** picks where it works: the whole picture, the whole mask, or one layer from the Mask tab. It follows the mask frame by frame. New layers show up after **Apply these Changes**.
+- **grow** widens the picked mask, or shrinks it below 0, and **feather** softens its edge. Both are only for that adjustment; the mask itself doesn't change.
+- **opacity** mixes the adjustment with the depth below it.
+- **Keyframes:** the diamond next to a setting adds a keyframe at the playhead. After that, changing the setting on another frame adds one there. The arrows step from one to the next, and the strip at the bottom shows them all.
+- To mask something only for the depth map, set its layer to **masked video only**, so MiniMax doesn't re-make it.
 
 ## Inputs
 

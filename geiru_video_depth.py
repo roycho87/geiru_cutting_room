@@ -251,6 +251,16 @@ class _Encoder:
         for p in self.s.encode(f):
             self.c.mux(p)
 
+    def put_color(self, g):
+        """g: uint8 [h, w, 3], RGB 0..255. Only for the small copy."""
+        import av
+        f = av.VideoFrame.from_ndarray(np.ascontiguousarray(g), format="rgb24")
+        f = f.reformat(format=self.fmt, src_colorspace="ITU709", dst_colorspace="ITU709", src_color_range="JPEG", dst_color_range="MPEG")
+        f.pts, f.time_base = self.n, Fraction(1, FPS)
+        self.n += 1
+        for p in self.s.encode(f):
+            self.c.mux(p)
+
     def close(self):
         for p in self.s.encode():
             self.c.mux(p)
@@ -390,8 +400,10 @@ def clip_frames(state, seconds, overlap, count, shot, limit):
                          if status[shot - 1] == "stale" else "isn't built yet.") +
                          " Press Depth on the node and build it, or set modified_video output to masked video.")
     w, h = S.out_size(state, None, limit)
+    adj, inv = adjustments(state), settings_of(state)["invert"]
+    check_adjustments(state, adj)
     out, i = torch.empty((L, h, w, 3), dtype=torch.float32), 0
-    for g in frames_of(key, parts[shot - 1], settings_of(state)["invert"]):
+    for g in frames_of(key, parts[shot - 1], inv and not adj):
         t = torch.from_numpy(g)
         if tuple(t.shape) != (h, w):
             t = F.interpolate(t[None, None], size=(h, w), mode="bilinear", align_corners=False)[0, 0].clamp(0, 1)
@@ -399,6 +411,9 @@ def clip_frames(state, seconds, overlap, count, shot, limit):
         i += 1
     if i == 0:
         raise ValueError(f"{WHO}: clip {shot}'s depth file couldn't be read. Build it again.")
+    if adj:
+        x = adjust(out[:i, ..., 0], state, adj, spans[shot - 1][0] / FPS, limit)
+        out[:i] = _three(1.0 - x if inv else x)
     if i < L:
         out[i:] = out[i - 1].clone()                 # the last clip holds its last frame, like its picture
     return out
@@ -415,19 +430,274 @@ def whole(state, seconds, overlap, count, limit, progress, chunk=32):
     if not segs or sum(b - a for _p, a, b, _at in segs) < total - 1:
         raise ValueError("Some of the kept video has no depth yet. Build all the clips first.")
     inv, buf, n = settings_of(state)["invert"], [], 0
-    size = S.out_size(state, info, limit)
-    for g in frames_of(key, [(p, a, b) for p, a, b, _at in segs], inv):
+    size, adj = S.out_size(state, info, limit), adjustments(state)
+    check_adjustments(state, adj)
+    for g in frames_of(key, [(p, a, b) for p, a, b, _at in segs], inv and not adj):
         buf.append(torch.from_numpy(g))
         n += 1
         if len(buf) == chunk or n == total:
             x = torch.stack(buf)
             if tuple(x.shape[1:]) != (size[1], size[0]):
                 x = F.interpolate(x[:, None], size=(size[1], size[0]), mode="bilinear", align_corners=False)[:, 0].clamp(0, 1)
-            yield x[..., None].expand(-1, -1, -1, 3)
+            if adj:
+                x = adjust(x, state, adj, t0 + (n - len(buf)) / FPS, limit)
+                x = 1.0 - x if inv else x
+            yield _three(x)
             buf = []
             progress(n, total)
         if n >= total:
             break
+
+
+# ---------------------------------------------------------------- adjustments (blur, threshold, fill, color fill, levels)
+# They are put on the depth when it is read; the saved depth is never changed. Each one works on the whole picture, on
+# the whole mask, or on one layer of the Mask tab, and then follows that mask frame by frame.
+SOFT = 3.0                                # the thin soft edge of an adjustment held to a mask when its feather is 0, in clip pixels
+
+
+MOST = 300                                # the highest blur, grow and feather, in clip pixels
+
+
+def _number(v, low, high, other):
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return other
+    return min(high, max(low, v)) if math.isfinite(v) else other
+
+
+# setting: lowest, highest, the value when there is none
+RANGES = {"grow": (-MOST, MOST, 0), "feather": (0, MOST, 0), "opacity": (0, 100, 100), "amount": (0, MOST, 0), "near": (0, 100, 100), "far": (0, 100, 0),
+          "level": (0, 100, 50), "black": (0, 100, 0), "white": (0, 100, 100), "mid": (0.1, 9.99, 1), "out_black": (0, 100, 0), "out_white": (0, 100, 100)}
+KINDS = {"blur": {"amount": 0}, "threshold": {"near": 100, "far": 0}, "fill": {"level": None}, "color": {"color": None},
+         "levels": {"black": 0, "white": 100, "mid": 1, "out_black": 0, "out_white": 100}}         # each kind's settings, and where they do nothing
+
+
+def _value(k, v):
+    if k == "color":
+        return v.lower() if isinstance(v, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", v) else "#00ff00"
+    return _number(v, *RANGES[k])
+
+
+def _keyed(a, k):
+    """A setting's keyframes: [(seconds in the file, value)] in order."""
+    keys = (a.get("keys") or {}).get(k) if isinstance(a.get("keys"), dict) else None
+    out = {}
+    for q in keys if isinstance(keys, list) else []:
+        if isinstance(q, (list, tuple)) and len(q) == 2 and isinstance(q[0], (int, float)) and math.isfinite(q[0]):
+            out[float(q[0])] = _value(k, q[1])
+    return sorted(out.items())
+
+
+def adjustments(state):
+    """The adjustments that are switched on and do something, in order. "keys" has the settings with keyframes; _at gives
+    the values on one frame."""
+    d = state.get("depth") if isinstance(state.get("depth"), dict) else {}
+    out = []
+    for i, a in enumerate(d.get("adjust") if isinstance(d.get("adjust"), list) else [], start=1):
+        if not isinstance(a, dict) or a.get("on") is False or a.get("kind") not in KINDS:
+            continue
+        it = {"no": i, "kind": a["kind"], "mask": str(a.get("mask") or "")}
+        does = {**KINDS[a["kind"]], "opacity": None}
+        names = [*does, *(("grow", "feather") if it["mask"] else ())]
+        it.update(grow=0, feather=0)
+        it.update({k: _value(k, a.get(k)) for k in names})
+        it["keys"] = {k: q for k in names if (q := _keyed(a, k))}
+        values = lambda k: {v for _t, v in it["keys"][k]} if k in it["keys"] else {it[k]}
+        rest = {k: v for k, v in does.items() if v is not None}
+        if values("opacity") == {0} or (rest and all(values(k) == {v} for k, v in rest.items())):
+            continue                                          # it changes nothing anywhere
+        out.append(it)
+    return out
+
+
+def _at(a, t):
+    """An adjustment with its values at t seconds: straight from one keyframe to the next, and held before the first and
+    after the last."""
+    if not a.get("keys"):
+        return a
+    t = round(t, 5)                                           # the same frame gives the same values, wherever a chunk starts
+    out = {k: v for k, v in a.items() if k != "keys"}
+    for k, keys in a["keys"].items():
+        if t <= keys[0][0] or t >= keys[-1][0]:
+            out[k] = keys[0][1] if t <= keys[0][0] else keys[-1][1]
+            continue
+        n = next(i for i, q in enumerate(keys) if q[0] > t)
+        (t0, v0), (t1, v1) = keys[n - 1], keys[n]
+        f = (t - t0) / (t1 - t0)
+        if k == "color":
+            out[k] = "#" + "".join(f"{round(int(v0[j:j + 2], 16) * (1 - f) + int(v1[j:j + 2], 16) * f):02x}" for j in (1, 3, 5))
+        else:
+            out[k] = round(v0 + (v1 - v0) * f, 3 if k == "mid" else 1)
+    return out
+
+
+def _mask_files(state):
+    """The whole mask: the latent mask and what the masked video covers besides it."""
+    return list(dict.fromkeys(f for f in [state.get("mask"), *((g or {}).get("file") for g in state.get("mask_video") or [])] if f))
+
+
+def _layer(state, which):
+    return next((l for l in state.get("mask_layers") or [] if isinstance(l, dict) and str(l.get("id")) == which), None)
+
+
+def check_adjustments(state, adj):
+    """Raises with a plain message when an adjustment points at a mask that isn't there."""
+    for a in adj:
+        name = f"{WHO}: depth adjustment {a['no']} ({a['kind']})"
+        if a["mask"] == "all":
+            if not _mask_files(state):
+                raise ValueError(f"{name} is set to the whole mask, but there is no saved mask. Press Apply these Changes on the "
+                                 "Mask tab, or set its mask to none.")
+        elif a["mask"]:
+            layer = _layer(state, a["mask"])
+            if layer is None:
+                raise ValueError(f"{name} is set to a mask layer that isn't there any more. Pick another one on the Depth tab.")
+            if layer.get("kind") == "auto" and not layer.get("result"):
+                raise ValueError(f"{name} is set to the mask layer {layer.get('name') or 'Auto Mask'}, which has no mask yet. Run it on the Mask tab.")
+
+
+def _area(state, which, start, n, size, crop, grow=0):
+    """Where an adjustment works on the n frames from `start` seconds: bool [n, h, w] at the mask's own size, framed like
+    the clip. grow: widened by this many pixels of the clip, or shrunk below 0, only for this adjustment."""
+    first = round(start * FPS)
+    turned = int(state.get("mask_rotate") or 0)
+
+    def stored(file):
+        _meta, rows, at = S.vmask._read_part(file, start, n)
+        m = torch.zeros((n, *rows.shape[1:]), dtype=torch.bool)
+        m[at:at + rows.shape[0]] = rows
+        return m
+
+    if which == "all":
+        m = None
+        for f in _mask_files(state):
+            x = stored(f)
+            if m is not None and x.shape != m.shape:
+                x = F.interpolate(x[:, None].float(), size=m.shape[1:], mode="nearest")[:, 0] > 0.5
+            m = x if m is None else m | x
+        if not S.layered(state):                              # an older mask: its grow and invert aren't in the file yet
+            grow = _number(state.get("mask_grow"), 0, 500, 25)
+            m = S.grow_mask(m.float(), round(grow * m.shape[-1] * crop["w"] / size[0])) > 0.5
+            m = ~m if state.get("mask_invert") else m
+    else:
+        layer = _layer(state, which)
+        if layer.get("kind") == "auto":
+            m = stored(layer["result"])
+        else:
+            w, h, _d = S.vmask.mask_size(state["file"], turned)
+            m = S.vmask._layer_frames(layer, first, n, h, w)
+            if m is None:
+                m = torch.zeros((n, h, w), dtype=torch.bool)
+        m = S.vmask._dress(layer, m, m.shape[-1] * crop["w"] / size[0])
+    m = S.vmask.turn(m, (int(state.get("rotate") or 0) - turned) % 360, bool(state.get("mirror")))
+    by = round(grow * m.shape[-1] * crop["w"] / size[0])
+    m = ~S.vmask._widen(~m, -by) if by < 0 else S.vmask._widen(m, by)
+    h, w = m.shape[1:]                                        # cut as media_io._apply_crop does, without its console line
+    x0, y0 = max(0, min(w - 16, round(crop["x"] * w))), max(0, min(h - 16, round(crop["y"] * h)))
+    return m[:, y0:min(h, max(y0 + 16, round((crop["y"] + crop["h"]) * h))), x0:min(w, max(x0 + 16, round((crop["x"] + crop["w"]) * w)))]
+
+
+def _soften(x, sigma):
+    """[n, 1, h, w] through a Gaussian of `sigma` pixels; the picture's edges are extended."""
+    if sigma < 0.2:
+        return x
+    if x.shape[1] > 1:                                        # in color: each channel by itself
+        return _soften(x.flatten(0, 1)[:, None], sigma).view(x.shape)
+    if sigma > 24:                                            # a wide blur looks the same made on a smaller picture, and is far quicker
+        h, w = x.shape[-2:]
+        s = min(sigma / 12, h / 8, w / 8)
+        if s >= 2:
+            hh, ww = max(8, round(h / s)), max(8, round(w / s))
+            y = F.interpolate(x, size=(hh, ww), mode="area")
+            return F.interpolate(_soften(y, sigma * ww / w), size=(h, w), mode="bicubic", align_corners=False).clamp(0, 1)
+    r = max(1, math.ceil(3 * sigma))
+    k = torch.exp(-0.5 * (torch.arange(-r, r + 1, device=x.device, dtype=torch.float32) / sigma) ** 2)
+    k = k / k.sum()
+    x = F.conv2d(F.pad(x, (r, r, 0, 0), mode="replicate"), k.view(1, 1, 1, -1))
+    return F.conv2d(F.pad(x, (0, 0, r, r), mode="replicate"), k.view(1, 1, -1, 1))
+
+
+def _feather(m, px):
+    """A mask [n, 1, h, w] with a soft edge `px` wide around it: solid inside, fading out outside, like the Mask tab's
+    feather."""
+    half = int(px // 2)
+    if half <= 0:
+        return m
+    m = (m > 0.5).float()
+    return torch.maximum(m, S._separable(S._box, S._separable(F.max_pool2d, m, half), half))
+
+
+def _held(state, a, start, n, size, crop, h, w, dev):
+    """How much an adjustment that is held to a mask counts on every pixel: float [n, 1, h, w]."""
+    m = _area(state, a["mask"], start, n, size, crop, a["grow"])
+    m = F.interpolate(m[:, None].to(dev, torch.float32), size=(h, w), mode="area" if m.shape[-1] > w else "bilinear")
+    k = w / size[0]
+    return _feather(m, a["feather"] * k) if a["feather"] > 0 else _soften(m, SOFT * k)
+
+
+def _three(x):
+    """Depth frames as [n, h, w, 3]: grey ones get three channels, ones with a color fill have them already."""
+    return x if x.dim() == 4 else x[..., None].expand(-1, -1, -1, 3)
+
+
+def _luma(x):
+    """[n, h, w] of frames that may have a color fill in them."""
+    return x if x.dim() == 3 else x @ x.new_tensor([0.2126, 0.7152, 0.0722])
+
+
+def adjust(x, state, adj, start, limit, chunk=16):
+    """The adjustments on depth frames that follow each other: float [n, h, w] with near = 1. Gives the same back, or
+    [n, h, w, 3] when there is a color fill. `start` = the first one's
+    place in the file, in seconds. Works at any size (the small preview copy too): amounts are in pixels of the clip."""
+    info = media_io.probe(state["file"])
+    size, crop = S.out_size(state, info, limit), S.framing_crop(state, info, limit)
+    n, h, w = x.shape
+    k, color = w / size[0], any(a["kind"] == "color" for a in adj)
+    inv = settings_of(state)["invert"]                        # invert comes after this: a color goes in turned round, so the picked one comes out
+    out = torch.empty((n, h, w, 3) if color else (n, h, w), dtype=torch.float32, device=x.device)
+
+    def one(y, a, at, areas, dev):
+        """One adjustment on frames that all have the same values; the first is at `at` seconds."""
+        if a["kind"] == "blur":
+            z = _soften(y, a["amount"] * k)
+        elif a["kind"] == "fill":
+            z = torch.full_like(y, a["level"] / 100.0)
+        elif a["kind"] == "color":
+            c = [int(a["color"][j:j + 2], 16) / 255.0 for j in (1, 3, 5)]
+            z = y.new_tensor([1.0 - v if inv else v for v in c]).view(1, 3, 1, 1).expand_as(y)
+        elif a["kind"] == "levels":                           # black and white in, mids, black and white out, as in a photo or video editor
+            z = ((y - a["black"] / 100.0) / max(0.002, (a["white"] - a["black"]) / 100.0)).clamp(0, 1) ** (1.0 / a["mid"])
+            z = (a["out_black"] + (a["out_white"] - a["out_black"]) * z) / 100.0
+        else:
+            z = y.clamp(a["far"] / 100.0, max(a["far"], a["near"]) / 100.0)
+        much = a["opacity"] / 100.0
+        if a["mask"]:
+            key = (a["mask"], a["grow"], a["feather"], at, y.shape[0])
+            if key not in areas:
+                areas[key] = _held(state, a, at, y.shape[0], size, crop, h, w, dev)
+            much = areas[key] * much
+        return z if isinstance(much, float) and much >= 1 else y + (z - y) * much
+
+    def work(i, dev):
+        y = x[i:i + chunk].to(dev, torch.float32)[:, None]
+        y = y.repeat(1, 3, 1, 1) if color else y
+        areas, m = {}, y.shape[0]
+        for a in adj:
+            if not a["keys"]:
+                y = one(y, a, start + i / FPS, areas, dev)
+                continue
+            now = [_at(a, start + (i + j) / FPS) for j in range(m)]          # with keyframes: frames in a row with the same values go together
+            cuts = [0] + [j for j in range(1, m) if now[j] != now[j - 1]] + [m]
+            y = torch.cat([one(y[p:q], now[p], start + (i + p) / FPS, areas, dev) for p, q in zip(cuts, cuts[1:])])
+        return (y.permute(0, 2, 3, 1) if color else y[:, 0]).clamp(0, 1).to(out.device)
+
+    for i in range(0, n, chunk):
+        try:
+            out[i:i + chunk] = work(i, mm.get_torch_device())
+        except mm.OOM_EXCEPTION:                              # the card is busy with a generation
+            out[i:i + chunk] = work(i, torch.device("cpu"))
+    return out
 
 
 # ---------------------------------------------------------------- the browser's small copy
@@ -491,14 +761,123 @@ def small_copy(key, segs):
                         out.close()
                 with contextlib.suppress(OSError):
                     os.remove(tmp)
-            for f in os.listdir(folder):               # the ones from before
-                if f.startswith("view_") and f != name:
-                    with contextlib.suppress(OSError):
-                        os.remove(os.path.join(folder, f))
+            _drop_old(folder, "view_", name)
     return f"{DEPTH_DIR}/{key}/{name} [input]", base
 
 
-def frame_jpg(key, file, i):
+def _drop_old(folder, start, name):
+    """Delete the copies from before (one that is still being played goes the next time)."""
+    for f in os.listdir(folder):
+        if f.startswith(start) and f != name:
+            with contextlib.suppress(OSError):
+                os.remove(os.path.join(folder, f))
+
+
+_look_lock = threading.Lock()
+_look_want = {}                           # folder -> the adjusted copy asked for last; an older one being made stops
+
+
+def _look_name(state, key, segs, adj):
+    """The file name of the adjusted small copy: another one for every change that can be seen."""
+    used = {a["mask"] for a in adj if a["mask"]}
+    masks = [[_mask_files(state), state.get("mask_grow"), state.get("mask_invert"), state.get("mask_v")]] if "all" in used else []
+    masks += [{k: v for k, v in (_layer(state, u) or {}).items() if k not in ("name", "visible", "colour", "color")} for u in sorted(used - {"all"})]
+    about = [[[p["file"], a, b, round(at, 2)] for p, a, b, at in segs], [{k: v for k, v in a.items() if k != "no"} for a in adj],
+             masks, state.get("mask_rotate"), S.out_size(state, None, True)]
+    if any(a["kind"] == "color" for a in adj):
+        about.append(settings_of(state)["invert"])
+    return "look_" + hashlib.sha1(json.dumps(about, sort_keys=True, default=str).encode()).hexdigest()[:12] + ".mp4"
+
+
+def look_copy(b):
+    """The small copy with the adjustments on, for playing. Takes a few seconds; view is None when a newer one was asked
+    for in the meantime."""
+    state = S.parse_state(b.get("state"))
+    secs, ov, cnt, limit = _args(b)
+    _about_, key, spans, _L, _status_, parts = look(state, secs, ov, cnt, limit)
+    segs, adj = _segments(key, spans, parts), adjustments(state)
+    if not segs or not adj:
+        return {"ok": True, "view": small_copy(key, segs)[0]}
+    check_adjustments(state, adj)
+    folder, name, base = os.path.join(_root(), key), _look_name(state, key, segs, adj), segs[0][3]
+    path = os.path.join(folder, name)
+    _look_want[key] = name
+    with _look_lock:
+        if not os.path.isfile(path):
+            enc = None
+            try:
+                for p, a, z, at in segs:
+                    buf, done = [], 0
+                    for g in read_part(os.path.join(folder, p["file"][:-4] + "_small.mp4"), a, z):
+                        buf.append(torch.from_numpy((g * 255.0 - 16.0) / 219.0))
+                        if len(buf) < 32 and done + len(buf) < z - a:
+                            continue
+                        if _look_want.get(key) != name:
+                            return {"ok": True, "view": None}
+                        x = adjust(torch.stack(buf).clamp(0, 1), state, adj, (at + done) / FPS, limit)
+                        if enc is None:
+                            enc = _Encoder(path + ".part", x.shape[2], x.shape[1], False)
+                        for i, y in enumerate((x * 255.0 + 0.5 if x.dim() == 4 else 16.0 + 219.0 * x + 0.5).to(torch.uint8).numpy()):
+                            enc.n = round(at - base) + done + i
+                            enc.put_color(y) if y.ndim == 3 else enc.put(y)
+                        done, buf = done + len(buf), []
+                enc.close()
+                enc = None
+                os.replace(path + ".part", path)
+            finally:
+                if enc is not None:
+                    enc.drop()
+            _drop_old(folder, "look_", name)
+    return {"ok": True, "view": f"{DEPTH_DIR}/{key}/{name} [input]"}
+
+
+def look_jpg(b):
+    """One frame at full size with the adjustments on, for a paused picture."""
+    key, file, i = str(b.get("key") or ""), str(b.get("file") or ""), int(b.get("i") or 0)
+    state = S.parse_state(b.get("state"))
+    adj, limit = adjustments(state), _args(b)[3]
+    if not adj:
+        return frame_jpg(key, file, i)
+    check_adjustments(state, adj)
+    w, h = S.out_size(state, None, limit)
+
+    def change(g):
+        t = torch.from_numpy(g)[None]
+        if tuple(t.shape[1:]) != (h, w):
+            t = F.interpolate(t[None], size=(h, w), mode="bilinear", align_corners=False)[0].clamp(0, 1)
+        return adjust(t, state, adj, float(b.get("place") or 0) / FPS, limit)[0].numpy()
+    return frame_jpg(key, file, i, change)
+
+
+def look_hist(b):
+    """The histogram a Levels adjustment shows: 256 counts of the depth that reaches it (after the adjustments above it),
+    on the frame in view, and only where its mask is. b["no"] = its place in the list, from 1."""
+    state, limit, no = S.parse_state(b.get("state")), _args(b)[3], int(b.get("no") or 1)
+    raw = (state.get("depth") or {}).get("adjust") or []
+    own = raw[no - 1] if 0 < no <= len(raw) and isinstance(raw[no - 1], dict) else {}
+    own = {"no": no, "kind": "levels", "mask": str(own.get("mask") or ""), "opacity": 100, **{k: _value(k, own.get(k)) for k in ("grow", "feather")},
+           "keys": {k: q for k in ("grow", "feather") if (q := _keyed(own, k))}}
+    adj, place = [a for a in adjustments(state) if a["no"] < no], float(b.get("place") or 0) / FPS
+    check_adjustments(state, adj + [own])
+    info = media_io.probe(state["file"])
+    w, h = S.out_size(state, info, limit)
+    bins = []
+
+    def change(g):
+        t = torch.from_numpy(g)[None]
+        if tuple(t.shape[1:]) != (h, w):
+            t = F.interpolate(t[None], size=(h, w), mode="bilinear", align_corners=False)[0].clamp(0, 1)
+        t = _luma(adjust(t, state, adj, place, limit)) if adj else t
+        part = (_held(state, _at(own, place), place, 1, (w, h), S.framing_crop(state, info, limit), h, w, torch.device("cpu"))[:, 0] if own["mask"]
+                else torch.ones_like(t))
+        at = (t * 255.0 + 0.5).long().clamp(0, 255).flatten()
+        bins.extend(round(v) for v in torch.bincount(at, weights=part.flatten().cpu(), minlength=256).tolist())
+        return g[:2, :2]
+    frame_jpg(str(b.get("key") or ""), str(b.get("file") or ""), int(b.get("i") or 0), change)
+    return {"ok": True, "bins": bins}
+
+
+def frame_jpg(key, file, i, change=None):
     """One frame of a piece at full size, for a paused picture."""
     import io
     from PIL import Image
@@ -506,7 +885,8 @@ def frame_jpg(key, file, i):
         return None
     for g in read_part(os.path.join(_root(), key, file), i, i + 1):
         out = io.BytesIO()
-        Image.fromarray((g * 255.0 + 0.5).astype(np.uint8), "L").save(out, "JPEG", quality=90)
+        g = change(g) if change else g
+        Image.fromarray((g * 255.0 + 0.5).astype(np.uint8), "RGB" if g.ndim == 3 else "L").save(out, "JPEG", quality=90)
         return out.getvalue()
     return None
 
@@ -544,7 +924,7 @@ def clear_views():
         for k in (os.listdir(_root()) if os.path.isdir(_root()) else []):
             d = os.path.join(_root(), k)
             for f in (os.listdir(d) if os.path.isdir(d) else []):
-                if f.startswith("view_"):
+                if f.startswith(("view_", "look_")):
                     p = os.path.join(d, f)
                     with contextlib.suppress(OSError):
                         b = os.path.getsize(p)
@@ -799,6 +1179,13 @@ def info(b):
         file, base = small_copy(key, segs)
         out.update(view=file, base=base, crop=S.framing_crop(state, inf, limit),
                    segs=[[p["file"], a, b_, round(at, 3)] for p, a, b_, at in segs])
+        adj = adjustments(state) if segs else []
+        if adj:                                        # the copy with the adjustments on, when there is one already
+            name = _look_name(state, key, segs, adj)
+            if os.path.isfile(os.path.join(_root(), key, name)):
+                out["view"] = f"{DEPTH_DIR}/{key}/{name} [input]"
+            else:
+                out["look"] = "wait"                   # the page asks for it with /depth_look_copy
     if b.get("models"):
         out["models"] = model_lists()
     if b.get("disk"):

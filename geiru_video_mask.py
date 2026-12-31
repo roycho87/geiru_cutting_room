@@ -14,6 +14,8 @@ Geiru changes:
 - Masks are kept the way the editor shows the picture when it is turned (rotate), so dots and shapes line up.
 """
 
+import contextlib
+import inspect
 import json
 import threading
 import math
@@ -39,9 +41,48 @@ SPRITE_MAX = 300           # longer masks keep every Nth frame
 NODE_ID = "GeiruVideoObjectMask"
 
 
+@contextlib.contextmanager
+def _back_at_once():
+    """While SAM follows things by name: something found again shows from its first frame. ComfyUI's tracker counts how
+    often each object is found, down to -4 while it is gone, and hides it until the count is back above 0. So after a
+    hard cut (or when someone walks back in) its first 4 frames got no mask. The count is lifted to 1 here as soon as
+    the object is matched. Only for the run inside this block; with another version of the tracker nothing is changed."""
+    try:
+        from comfy.ldm.sam3 import tracker
+        owner = next(c for c in vars(tracker).values() if isinstance(c, type) and "_match_and_add_detections" in vars(c))
+        real = vars(owner)["_match_and_add_detections"]
+        if "keep_alive" not in inspect.signature(real).parameters:
+            raise LookupError
+    except Exception:
+        yield
+        return
+    where = inspect.signature(real)
+
+    def match(*args, **kw):
+        alive = where.bind(*args, **kw).arguments.get("keep_alive")
+        before = dict(alive) if alive is not None else {}
+        out = real(*args, **kw)
+        if alive is not None:
+            for i, n in alive.items():
+                if n <= 0 and n > before.get(i, 0):           # matched on this frame
+                    alive[i] = 1
+        return out
+
+    with _track_lock:
+        owner._match_and_add_detections = match
+        try:
+            yield
+        finally:
+            owner._match_and_add_detections = real
+
+
 def _track(sam3, model, frames, object_indices="", **kw):
-    track = sam3.SAM3_VideoTrack.execute(images=frames, model=model, **kw).result[0]
+    with _back_at_once() if kw.get("conditioning") is not None else contextlib.nullcontext():
+        track = sam3.SAM3_VideoTrack.execute(images=frames, model=model, **kw).result[0]
     return sam3.SAM3_TrackToMask.execute(track_data=track, object_indices=object_indices or "").result[0]
+
+
+_track_lock = threading.Lock()
 
 
 SHAPES = ("ellipse", "rect", "poly")
@@ -403,16 +444,23 @@ def mask_size(clip, rotate=0):
 
 
 def fill_holes(masks):
-    """bool [n, h, w] with every enclosed hole filled, frame by frame."""
+    """bool [n, h, w] with every enclosed hole filled, frame by frame. The same result as scipy's binary_fill_holes,
+    several times faster: only the part of the frame with the mask is looked at, and what doesn't reach its edge is a hole."""
     try:
-        from scipy.ndimage import binary_fill_holes
+        from scipy.ndimage import label
     except Exception:
         print(f"[{WHO}] fill holes needs scipy, which isn't installed; the mask is left as it is.")
         return masks
-    arr = masks.numpy()
-    out = np.empty_like(arr)
-    for i in range(arr.shape[0]):
-        out[i] = binary_fill_holes(arr[i]) if arr[i].any() else arr[i]
+    out = masks.numpy().copy()
+    for m in out:
+        rows = np.flatnonzero(m.any(axis=1))
+        if not rows.size:
+            continue
+        cols = np.flatnonzero(m.any(axis=0))
+        part = m[rows[0]:rows[-1] + 1, cols[0]:cols[-1] + 1]
+        spots, n = label(~np.pad(part, 1))
+        if n > 1:
+            part |= ((spots != spots[0, 0]) & (spots > 0))[1:-1, 1:-1]
     return torch.from_numpy(out)
 
 
@@ -712,6 +760,33 @@ def _open_packed(annotated):
         return fh.metadata() or {}, fh.get_tensor("mask")
 
 
+RUN = 48                  # frames in one piece of the full quality preview (2 seconds)
+
+
+def mask_run(annotated, frame):
+    """The piece of a saved mask that `frame` (counted from the start of the video) is in, for the editor's full quality
+    preview: ({w, h, first, count, run}, the frames' packed bits). Only those frames are read from the file. No bits when
+    the mask has no such frame."""
+    from safetensors import safe_open
+    path = media_io.resolve(annotated)
+    if not os.path.isfile(path):
+        raise ValueError("The mask file is missing.")
+    with safe_open(path, framework="pt") as fh:
+        meta = fh.metadata() or {}
+        sl = fh.get_slice("mask")
+        n, h, w = sl.get_shape()
+        first, rows = int(meta.get("start_frame", 0)), None
+        at = int(frame) - first
+        if 0 <= at < n:
+            a = at // RUN * RUN
+            rows = sl[a:min(n, a + RUN)]
+    old = meta.get("format") != "packed1"
+    if rows is not None and old:
+        rows = pack(rows.bool())
+    return ({"w": w if old else int(meta["width"]), "h": h, "first": first, "count": n, "run": RUN},
+            b"" if rows is None else rows.contiguous().numpy().tobytes())
+
+
 def mask_frame_png(annotated, frame, width=640):
     """One frame of a saved mask as a PNG (white, the mask as alpha), the same look as a sprite tile but exact and
     sharper, for the editor's preview when it stops on a frame. `frame` counts from the start of the video. Only
@@ -802,8 +877,8 @@ class _MaskOut:
 
     def add(self, m, at):
         self.parts.append(pack(m))
-        self.hit += int(m.flatten(1).any(dim=1).sum())
-        self.count += int(m.sum())
+        self.hit += int(np.count_nonzero(m.numpy().any(axis=(1, 2))))
+        self.count += int(torch.count_nonzero(m))
         self.cells += m.numel()
         idx = [i for i in range(m.shape[0]) if (at + i) % self.step == 0]
         if idx:
@@ -838,7 +913,7 @@ def compose_layers(clip, layers, start=0.0, end=0.0, fill=False, rotate=0, frame
     "both", "latent" (the mask the sampler gets) or "video" (the modified_video output). So this writes
     - the latent mask (the returned info, as before),
     - `video`: the modified_video output's fills, bottom first, one mask per fill; where layers overlap the top one wins.
-      `blocks` = filled as whole blocks, like the latent re-makes it (layers that go to both).
+      `blocks` = the layer goes to the latent mask too (the fill itself keeps the mask's own shape).
       `feather` = the soft edge around that fill, in clip pixels. The latent mask never gets one: it is on or off.
     `frame_w` is the uncropped frame's width in clip pixels, so grow means pixels of the clip.
 
